@@ -1,0 +1,67 @@
+---
+trigger: glob
+globs: "**/website/src/app/ui/components/meeting/MeetingLiveBroadcast.tsx, **/website/src/app/ui/components/meeting/MeetingHandRaisedOffIcon.tsx, **/website/src/app/ui/components/meeting/hooks/useMeetingLiveKitRoom.ts, **/website/src/app/ui/components/meeting/hooks/useMeetingLiveKitToken.ts"
+description: "Website Meeting broadcast client — useMeetingLiveKitRoom room ownership, track attach lifecycle, mic vs sound, cooperative mute-all, MeetingLiveBroadcast stage, raise-hand control and tile queue badges"
+---
+
+# Website Meeting broadcast (LiveKit client)
+
+Authority: `docs/platforms/website/flow-meeting-broadcast.md`.
+Join token / backend: `.agents/rules/livekit-media-plane.md`. Session `can` / linking: `.agents/rules/website-meeting-live-session.md`. Shell IA: `.agents/rules/website-meeting-shell.md`.
+Workflow: `.agents/skills/website-meeting-broadcast/SKILL.md`.
+
+## Ownership
+
+- `useMeetingLiveKitRoom` is the **only** owner of `Room`, connection status, and media state. The component keeps no room, track, or connection state.
+- Connect URL comes from the token response (`{ token, url }`). Never hardcode a LiveKit host and never add a website env key for it.
+- `useMeetingLiveKitToken` stays a discriminated union: `ready` ⇒ `token` **and** `url`; anything else ⇒ both `null`. A partial payload must not reach `Room.connect`.
+- Token `error` must surface as broadcast `error` (never `idle`) — an eternal spinner is a defect.
+- Import `livekit-server-sdk` only in `backend/`; `livekit-client` only in `website/`.
+
+## Track attach lifecycle (do not regress)
+
+- The attach effect depends on **`track` only**. Adding a UI flag to it makes React `detach` → pause → clear `srcObject`, cancelling authorized playback.
+- Element mute is imperative in its own effect (`el.muted = soundMuted`) — no React-controlled `muted` attribute on an attached element.
+- `<audio>` carries **no** `autoPlay` / `playsInline` (playback belongs to `attach()` + `startAudio()`); `<video>` stays `muted` + `autoPlay` + `playsInline`.
+- `readPeer`: muted camera publication → `videoTrack: null` (avatar tile). Muted mic publication → **keep** the track attached.
+
+## Mic vs sound
+
+- Mic = my publish. Sound = my local playback. Two states, two controls, never merged.
+- `soundStatus` starts `muted` on mount and after every reset (browser autoplay gate). Enabling calls `room.startAudio()` inside the click stack; on rejection revert to `muted`.
+- Nothing auto-publishes on connect; `videoStatus` / `micStatus` start `muted` and a publish rejection yields `unauthorized` (an output status, never an input).
+
+## Mute-all
+
+- Commands are the fixed strings `ejtmaa.livekit.mute_all_videos` / `ejtmaa.livekit.mute_all_mics` over `publishData({ reliable: true })`; LiveKit excludes the sender.
+- Gate the buttons on `can.muteAllMedia` (session capability), not on a local `me?.type` check.
+- Known and accepted: the receiver applies any well-formed command from any peer. If enforcement is ever required, it belongs on the server (`roomAdmin` / `mutePublishedTrack`) — do not fake it with a client check and do not describe the UI gate as authorization.
+
+## Stage
+
+- Exclusive states only: media stack (`connected`) **or** `Loadable` (`connecting` / `idle`) **or** `LaneFailed` (`error`). No spinner or error card layered over live tiles.
+- Failure copy goes through shared `LaneFailed` with `title` / `description`; pass `onRetry` only when a real retry path exists.
+- Tiles keep `asp={16 / 9}` with the avatar placeholder when there is no track; identity (name / avatar) prefers the session roster, LiveKit `name` is the fallback only.
+- **One scroll owner** wraps featured chair + remote grid (`flx_1` / `minH={0}` / `overflowY: auto` + `customScroll` on org `iconSecondary`). The featured tile scrolls with the roster — do not park it outside the scroll column (`flexShrink: 0` strip or sticky featured).
+- Controls float over the stage: `Absolute` (`b`, full width, `z={2}`, `pointerEvents: none`) + compact inner `Row` (`cardBackground`, `card.radius`, `shd={3}`, **no** border, `pointerEvents: auto`). Label states the current state (`Sound is on`), accessible name is the control noun (`Sound`), `aria-pressed` carries state, label hides at `SW.max_sm`. `MeetingPageOverlay` must stay above the bar (`z={3}`).
+- Colors come from `useOrganization().colors` (`organization?.colors ?? defaultOrganizationColors()`), never `semanticColor` directly in this surface. Accent in that map is already paint-clamped (W62).
+
+## Talk queue on the stage
+
+Talk state is live-map only (`participants[*].talkTurn`, `meeting.currentTalkMemberId`) and never changes media: no publish grant, no auto-unmute, no featured-slot swap. Contract: `.agents/rules/meeting-talk-queue.md`.
+
+- **Featured tile stays the chairperson.** Floor status is signalled with tile chrome, never by promoting the speaker into the featured slot.
+- Tile chrome props are `queued` / `hasFloor` / `queuedAria` / `floorAria` and are mutually exclusive (`hasFloor` wins). Floor = accent border + inset start rail + accent name text + `FiMic` disc; queued = `HiOutlineHandRaised` disc on `sectionAccentBackground`. Both discs are `role="img"` with a label (they carry state), while the rail is `aria-hidden`.
+- Grid order is a total rank: floor holder → local viewer → queued by `talkTurn` → everyone else by earliest `attendedAt ?? onlineAt`, then `participantId.localeCompare`. Keep the queued bucket on the same key the chair page sorts by.
+- Raise-hand button renders on `can.raiseHand || can.lowerHand` (never for the chair), and `raised` is `can.lowerHand` — no local pressed state.
+- The raised label names the **cancel action** (`handRaised`), so it doubles as the accessible name; do not add a fixed `handAria` noun that contradicts it. `aria-pressed` carries state.
+- Pressed icon is `MeetingHandRaisedOffIcon` (local `IconType`: `HiOutlineHandRaised` path + `FiMicOff`-style slash) so the cancel meaning survives at `SW.max_sm` where the label is hidden and replaced by the ahead-count.
+- The count shown is **people ahead** (lower `talkTurn`, plus the floor holder when it is not me) — never the raw `talkTurn`.
+- No pulse or badge on the hand button; the ambient queue signal is the chair's drawer tile.
+
+## Forbidden
+
+- Mounting the broadcast outside the `STARTED` stack in `Meeting.tsx`, or creating a second `Room` anywhere.
+- Playing back the local mic (self-echo).
+- Adding `Room` options (`webAudioMix`, `adaptiveStream`, `dynacast`) or device pickers without a documented product decision.
+- Deriving attendance from media join/leave.
