@@ -203,7 +203,7 @@ Website: `NOT_VALID_CREDENTIAL` still hits the global errors funnel (existing ax
 
 - Website: `useMeetingLiveKitToken` under `meeting/hooks/` feeds `useMeetingLiveKitRoom`, which connects the room and drives `MeetingLiveBroadcast`. Full client contract (peers, publish toggles, playback autoplay gate, cooperative mute-all, ceilings): `../../website/flow-meeting-broadcast.md`.
 - No GQL surface for LiveKit tokens or `MeetingParticipant.livekit_*` columns.
-- Publish grants are still LiveKit defaults for every roster member — `MeetingParticipant.type` is not mapped to `canPublish`, so participant-type media policy remains unenforced on both planes.
+- Publish and subscribe grants are still LiveKit defaults for every roster member — `MeetingParticipant.type` is not mapped to `canPublish` or `canSubscribe`, so website-side selective camera visibility (`../../website/flow-meeting-broadcast.md` §5.8) and participant-type media policy remain client-side only and unenforced on the media-plane server.
 
 ## 9) Traceability map (this change set)
 

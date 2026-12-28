@@ -23,8 +23,19 @@ Workflow: `.agents/skills/website-meeting-broadcast/SKILL.md`.
 - The attach effect depends on **`track` only**. Adding a UI flag to it makes React `detach` → pause → clear `srcObject`, cancelling authorized playback.
 - Element mute is imperative in its own effect (`el.muted = soundMuted`) — no React-controlled `muted` attribute on an attached element.
 - `<audio>` carries **no** `autoPlay` / `playsInline` (playback belongs to `attach()` + `startAudio()`); `<video>` stays `muted` + `autoPlay` + `playsInline` with `position: "absolute", inset: 0` inside the `relative` tile (`objectFit: fit`, `"cover"` for cameras and `"contain"` for screen share — never add `fit` to the `[track]`-only attach effect). Because `<video>` is absolutely positioned with `z-index: auto`, every positioned tile overlay (including the `hasFloor` accent rail, top-end row, and bottom-start badge/chip) MUST render **after** `<BroadcastVideoAttach>` in DOM order so `<video>` never paints over it.
-- `readPeer`: muted camera or screen-share publication → `videoTrack: null` / `screenShareTrack: null`. Muted mic publication → **keep** the track attached.
-- Bind `RoomEvent.TrackUnpublished` alongside `TrackUnsubscribed`, and reconcile local `screenShareStatus` / `videoStatus` inside `syncPeers` without clobbering `"unauthorized"` (catches browser native "Stop sharing" via `LocalTrackUnpublished`).
+- `readPeer`: muted or unsubscribed remote (`!isLocal && !isSubscribed`) camera or screen-share publication → `videoTrack: null` / `screenShareTrack: null`. Muted mic publication → **keep** the track attached.
+- Bind `RoomEvent.TrackPublished` (reconcile remote subscription while `Connected`, no redundant `syncPeers`) and `RoomEvent.TrackUnpublished` alongside `TrackUnsubscribed`, keep `syncPeers(room)` unconditional on `ParticipantConnected` (when `alive`), and reconcile local `screenShareStatus` / `videoStatus` inside `syncPeers` without clobbering `"unauthorized"` (catches browser native "Stop sharing" via `LocalTrackUnpublished`).
+
+## Selective camera subscription & room quality
+
+- Connect with `ROOM_CONNECT_OPTIONS = { autoSubscribe: false }` and reconcile remote tracks through an explicit `Track.Source` allowlist (`shouldSubscribePublication`):
+  - `Microphone` and `ScreenShare` → always subscribed (`true`).
+  - `Camera` → subscribed iff `can.manageMeeting` (Chairperson or active Delegated Manager) **OR** publisher is `chairId` (featured or relocated to grid rank `-1`) **OR** publisher is `meeting.currentTalkMemberId` (active floor holder only; queued `talkTurn` hands stay manager-only). Delegated manager's own camera follows the member rule.
+  - Any other `Track.Source` (`ScreenShareAudio`, `Unknown`) → `false`.
+- Read `{ meeting, can }` from `useMeetingLiveSession()` directly inside `useMeetingLiveKitRoom()` (keep the zero-arg hook signature); compute `chairId` directly during render (no `useMemo` over the SyncedStore proxy), hold policy in `cameraVisibilityRef` initialized with live values, and reconcile connected rooms in a separate `useEffect([canSeeAllCameras, chairId, floorMemberId, syncPeers])` placed before the room lifecycle effect.
+- Guard `publication.setSubscribed(desired)` on `publication.isDesired !== desired`; pass `resync = true` **only** on `ConnectionState.Connected` to clean up any stale unsubscribed track (`!desired && !!publication.track`) or retry a missing desired track (`desired && !publication.track`) across signal resume / reconnect.
+- `ROOM_OPTIONS` (all meetings): `adaptiveStream: { pixelDensity: 1, pauseVideoInBackground: false }`, `dynacast: false`, `videoCaptureDefaults: { resolution: VideoPresets.h540.resolution }`, `publishDefaults: { videoEncoding: VideoPresets.h540.encoding, audioPreset: AudioPresets.speech }` (keep `screenShareEncoding` at SDK default `h1080fps15`). Keep `<BroadcastVideoAttach>` attaching remote video via `track.attach(el)` on a sized `<video>` element so `adaptiveStream` (`ResizeObserver` / `IntersectionObserver`, `100ms` hide hysteresis, zero scroll listeners) measures tile dimensions and pauses off-screen or expanded-hidden grid tracks.
+- Known and accepted ceilings: selective camera visibility is **client-side only** (not server-enforced privacy/authz; JWTs keep default `canSubscribe: true`), and `dynacast: false` keeps enabled cameras uploading simulcast layers even with zero subscribers.
 
 ## Mic vs sound
 
@@ -58,7 +69,7 @@ Workflow: `.agents/skills/website-meeting-broadcast/SKILL.md`.
 
 ## Talk queue on the stage
 
-Talk state is live-map only (`participants[*].talkTurn`, `meeting.currentTalkMemberId`) and never changes media: no publish grant, no auto-unmute, no featured-slot swap. Contract: `.agents/rules/meeting-talk-queue.md`.
+Talk state is live-map only (`participants[*].talkTurn`, `meeting.currentTalkMemberId`) and never grants publish permission, forces unmute, or swaps the featured slot; active `currentTalkMemberId` (floor holder only, not queued `talkTurn`) enables client-side remote camera subscription for non-manager viewers. Contract: `.agents/rules/meeting-talk-queue.md`.
 
 - **Talk queue never swaps the featured tile** (only active screen share may temporarily occupy the featured slot, relocating the chairperson to grid rank `-1`). Floor status is signalled with tile chrome, never by promoting the speaker into the featured slot.
 - Tile chrome props are `queued` / `hasFloor` / `queuedAria` / `floorAria` and are mutually exclusive (`hasFloor` wins). Floor = accent border + inset start rail + accent name text + `FiMic` disc; queued = `HiOutlineHandRaised` disc on `sectionAccentBackground`. Both discs are `role="img"` with a label (they carry state), while the rail is `aria-hidden`.
@@ -73,5 +84,7 @@ Talk state is live-map only (`participants[*].talkTurn`, `meeting.currentTalkMem
 
 - Mounting the broadcast outside the `STARTED` stack in `Meeting.tsx`, or creating a second `Room` anywhere.
 - Playing back the local mic (self-echo).
-- Adding `Room` options (`webAudioMix`, `adaptiveStream`, `dynacast`) or device pickers without a documented product decision.
+- Putting visibility policy values (`canSeeAllCameras`, `chairId`, `floorMemberId`) into the room-connection `useEffect` (would disconnect/reconnect `Room` on floor or delegation changes).
+- Replacing subscriber-side `autoSubscribe: false` + `setSubscribed` with publisher-side `localParticipant.setTrackSubscriptionPermissions` without a separate audio strategy (disabling `allParticipantsAllowed` blocks `Microphone` for every omitted identity and forces O(N) allowlist resends on every join/leave).
+- Adding further `Room` options (`webAudioMix`, enabling `dynacast`, etc.) or device pickers without a documented product decision.
 - Deriving attendance from media join/leave.

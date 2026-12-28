@@ -32,6 +32,6 @@ Live-map fields: `.agents/rules/meeting-live-state.md` item 14. Stage chrome: `.
 ## Forbidden
 
 - Swapping the featured broadcast tile to the floor holder.
-- Tying the floor to media (publish grant, forced unmute, server mute of others).
+- Tying the floor to publish or mute control (publish grant, forced unmute, server mute of others) — viewer-side remote camera subscription follows active `currentTalkMemberId` only (never queued `talkTurn`) per `.agents/rules/website-meeting-livekit-broadcast.md`.
 - Writing a `TalkRecord` row, a duration, or any SQL side effect from these actions without a documented decision.
 - A second source of "who is next" (local state, a memo in a component, a different sort in the badge path).

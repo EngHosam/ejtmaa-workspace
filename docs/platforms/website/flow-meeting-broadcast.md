@@ -16,15 +16,16 @@ Organization-host live A/V surface inside the Meeting shell. Shell / session con
 - Permissioned, single-active, video-only screen sharing (`can.shareScreen` = chair or delegated manager, or a present non-manager whose id matches `meeting.screenShareMemberId`; `audio: false`, camera ↔ screen share mutual exclusion, local self-placeholder card, viewer in-stage expand/collapse with `objectFit: "contain"`). When a non-chair participant shares their screen in the featured slot, the chairperson tile relocates temporarily to grid rank `-1` and returns once sharing stops. Non-manager permission is one-shot (auto-releases on `enabled -> muted` stop) and stops immediately on revoke, reassign, or chair share. Quick grant/revoke tile button appears on eligible remote tiles (and on a presenting non-manager's featured tile) for chair/delegated manager while the chair is not sharing.
 - `LaneFailed` accepts optional `title` / `description`; broadcast failure and `MeetingLinkingScreen` FAILED both use it instead of hand-rolled icon + message chrome.
 - i18n `ui.layouts.meetingLayout.broadcast.*` (ar + en) and `meetingLayout.linking.failedHint`.
+- Client-side selective remote camera subscription (`autoSubscribe: false` + `RemoteTrackPublication.setSubscribed` allowlist) and `Room` bandwidth/quality tuning (`adaptiveStream: { pixelDensity: 1, pauseVideoInBackground: false }`, `dynacast: false`, `VideoPresets.h540` camera capture/encoding, `AudioPresets.speech`; screen share kept at SDK default `h1080fps15`): meeting managers (`can.manageMeeting`: Chairperson or active Delegated Manager) subscribe to all remote cameras; non-managers subscribe only to the Chairperson's camera (both featured and relocated to grid rank `-1`) and the active talk-floor holder's camera (`meeting.currentTalkMemberId`, not queued `talkTurn` hands); a delegated manager's own camera follows the member rule; `Microphone` and `ScreenShare` remain subscribed for everyone, local camera preview is unchanged, and unsubscribed remote cameras fall back cleanly to the avatar tile with zero UI/badge/i18n additions.
 
 **Not shipped**
 
-- Server-side or peer-side authority for mute-all (see §10.1).
+- Server-side or peer-side authority for mute-all (see §10.1), or server-enforced track subscription permissions (see §10.7).
 - LiveKit `roomAdmin` moderation (`mutePublishedTrack`, `removeParticipant`) from the website.
 - Screen-share audio (`Track.Source.ScreenShareAudio`), multi-presenter screen sharing, active-speaker detection, device pickers, volume sliders, per-peer mute, pin/spotlight, recording / egress.
 - Publish grants derived from `MeetingParticipant.type` (every roster member still gets LiveKit's default publish + subscribe grant).
 - Media-driven attendance writes (`attended_at` / `left_at` stay on the session/socket path).
-- In-UI retry for a failed room connection (page reload only), and any LiveKit `Room` tuning (`webAudioMix`, `adaptiveStream`, `dynacast` all stay at library defaults).
+- In-UI retry for a failed room connection (page reload only), `webAudioMix`, and `dynacast` (kept `false` deliberately to avoid simulcast layer-resume delay; see §10.7).
 
 ## 2) Entry points
 
@@ -46,7 +47,7 @@ Mount chain: `MeetingLayout` (`MeetingLiveProvider` → `MeetingLiveSessionProvi
 
 | Package | Version | Role |
 |---|---|---|
-| `livekit-client` | `2.21.0` (exact) | Browser SDK: `Room`, `RoomEvent`, `ConnectionState`, `Participant`, `Track` |
+| `livekit-client` | `2.21.0` (exact) | Browser SDK: `Room`, `RoomOptions`, `RoomConnectOptions`, `RoomEvent`, `ConnectionState`, `Participant`, `RemoteParticipant`, `RemoteTrackPublication`, `Track`, `VideoPresets`, `AudioPresets` |
 
 Transitive additions in `website/yarn.lock`: `@livekit/protocol@1.50.4`, `@livekit/mutex@1.1.1`, `@bufbuild/protobuf@^1.10.0`, `jose@^6.1.0`, and an `events@^3.3.0` range folded into the existing `events@3.3.0` entry.
 
@@ -74,7 +75,7 @@ The union is the contract that keeps `Room.connect(url, token)` from being calle
 
 ## 5) Room hook — `useMeetingLiveKitRoom`
 
-Takes **no arguments**. All inputs come from the token hook (which reads the live session). Single source of LiveKit state for the broadcast; the component holds no room, track, or connection state of its own.
+Takes **no arguments**. Reads `{ token, url }` from `useMeetingLiveKitToken` and reads `{ meeting, can }` directly from `useMeetingLiveSession` (for `can.manageMeeting`, `chairId`, and `meeting.currentTalkMemberId` to drive selective remote camera subscriptions without changing the hook signature). Single source of LiveKit state for the broadcast; the component holds no room, track, or connection state of its own.
 
 ### 5.1 Public shape
 
@@ -124,11 +125,11 @@ Read from publications, not from cached track events:
 |---|---|---|
 | `participantId` | `participant.identity` | LiveKit identity is the member id string minted by the backend |
 | `name` | `participant.name \|\| participant.identity` | Display name resolution prefers the session roster in the component (§6.3) |
-| `videoTrack` | `getTrackPublication(Track.Source.Camera)` | **`null` when the publication is muted** — a muted camera produces no frames, so the tile must fall back to the avatar |
-| `screenShareTrack` | `getTrackPublication(Track.Source.ScreenShare)` | **`null` when the publication is muted** — rendered in the featured slot for the single active presenter (`audio: false`) |
+| `videoTrack` | `getTrackPublication(Track.Source.Camera)` | **`null` when the publication is muted, or when a remote publication is not subscribed** (`!isLocal && !isSubscribed`) — a muted or unsubscribed remote camera produces no frames, so the tile immediately falls back to the avatar without waiting for SFU renegotiation |
+| `screenShareTrack` | `getTrackPublication(Track.Source.ScreenShare)` | **`null` when the publication is muted, or when a remote publication is not subscribed** (`!isLocal && !isSubscribed`) — rendered in the featured slot for the single active presenter (`audio: false`) |
 | `micTrack` | `getTrackPublication(Track.Source.Microphone)` | Kept even while muted — dropping it would detach the element and tear down audio playback (§6.2) |
 
-`syncPeers` rewrites both `local` and `remotes` on every relevant room event: `ParticipantConnected`, `ParticipantDisconnected`, `TrackSubscribed`, `TrackUnsubscribed`, `TrackUnpublished`, `TrackMuted`, `TrackUnmuted`, `LocalTrackPublished`, `LocalTrackUnpublished`, and on `Connected`. It also reconciles `screenShareStatus` and `videoStatus` against live local publications without clobbering `"unauthorized"` — so clicking the browser's native floating "Stop sharing" bar (`RoomEvent.LocalTrackUnpublished`) immediately flips `screenShareStatus` back to `"muted"`.
+`syncPeers` rewrites both `local` and `remotes` on every relevant room event: `ParticipantConnected`, `ParticipantDisconnected`, `TrackSubscribed`, `TrackUnsubscribed`, `TrackUnpublished`, `TrackMuted`, `TrackUnmuted`, `LocalTrackPublished`, `LocalTrackUnpublished`, and on `Connected` (plus whenever reactive subscription reconciliation changes a remote track's desired state). `RoomEvent.TrackPublished` reconciles the new publication's subscription directly without a redundant `syncPeers` call (the peer map updates on `TrackSubscribed` / `TrackUnsubscribed`). `syncPeers` also reconciles `screenShareStatus` and `videoStatus` against live local publications without clobbering `"unauthorized"` — so clicking the browser's native floating "Stop sharing" bar (`RoomEvent.LocalTrackUnpublished`) immediately flips `screenShareStatus` back to `"muted"`.
 
 ### 5.4 Publish control
 
@@ -165,12 +166,79 @@ This is a request, not enforcement — see the ceilings in §10.1 and §10.2.
 One effect owns the room, keyed on `ready` / `token` / `url` plus the stable callbacks:
 
 1. Not ready → `disconnectRoom("idle")` and stop.
-2. `new Room()` (library defaults), `status = "connecting"`, `resetMedia()`.
-3. Bind the listener set (§5.3) plus `DataReceived`.
-4. `room.connect(url, token)`; rejection → `disconnectRoom("error")`.
+2. `new Room(ROOM_OPTIONS)` (§5.8), `status = "connecting"`, `resetMedia()`.
+3. Bind the listener set (§5.3) including `ParticipantConnected` (reconcile participant + unconditional `syncPeers` when `alive`), `TrackPublished` (reconcile publication while `Connected`), and `DataReceived`.
+4. `room.connect(url, token, { autoSubscribe: false })`; on `ConnectionState.Connected` run `reconcileRoomSubscriptions(room, cameraVisibilityRef.current, true)` (`resync = true`) before `syncPeers(room)`; rejection → `disconnectRoom("error")`.
 5. Cleanup (unmount, token change, meeting leaves `STARTED`) → `alive = false` and `disconnectRoom("idle")`.
 
+A separate policy-sync `useEffect` (declared before the room lifecycle effect and keyed on primitive `[canSeeAllCameras, chairId, floorMemberId, syncPeers]`) keeps `cameraVisibilityRef` current and reconciles an already-connected room without ever disconnecting or recreating `Room`.
+
 `disconnectRoom(next)` clears `roomRef` first, then `removeAllListeners()` + `disconnect()`, then sets the status and resets media state — so a late event from a dying room cannot repopulate peers. An effect-scoped `alive` flag guards the listeners and the connect rejection; the imperative paths (publish toggles, sound, mute-all) are guarded instead by `connectedRoom(roomRef)`, which requires a live room in `ConnectionState.Connected`.
+
+### 5.8 Selective camera subscription & room quality options
+
+#### 5.8.1 Subscription allowlist & expected scenario matrix
+
+To keep LiveKit downstream bandwidth bounded on large meetings without touching backend tokens or stage UI, the hook connects with `autoSubscribe: false` and reconciles every `RemoteTrackPublication` through an explicit `Track.Source` allowlist (`shouldSubscribePublication`):
+
+| Remote `Track.Source` | Subscribed when |
+|---|---|
+| `Microphone` | Always (`true`) |
+| `ScreenShare` | Always (`true`) |
+| `Camera` | `can.manageMeeting` (Chairperson or active Delegated Manager) **OR** publisher is `chairId` (featured or relocated to grid rank `-1`) **OR** publisher is `meeting.currentTalkMemberId` (active floor holder only — queued `talkTurn` hands stay manager-only) |
+| Any other (`ScreenShareAudio`, `Unknown`) | Never (`false`) |
+
+Delegated manager asymmetry is intentional: an active delegated manager sees all remote cameras (`can.manageMeeting === true`), while their **own** camera is treated like a regular member's camera (visible to the Chairperson and themselves by default; visible to everyone only while they hold `currentTalkMemberId`). Every participant always sees their own local camera preview (`local.videoTrack`).
+
+**Expected behavior scenarios (always active across all meeting sizes):**
+
+| Scenario | Chairperson / Delegated Manager view | Regular member view | Publisher own tile / transport note |
+|---|---|---|---|
+| Regular member enables camera (no floor) | Sees live remote video | Sees avatar (`autoSubscribe: false`, 0 video bytes, no extra badges) | Sees own local preview (`local.videoTrack`) |
+| Queued member (`talkTurn != null`, no floor) enables camera | Sees live remote video + hand badge | Sees avatar + hand badge (stays manager-only until granted floor) | Sees own local preview |
+| Manager grants talk floor (`currentTalkMemberId = member`) | Sees live video in grid rank `0` + floor chrome | Immediately subscribes and renders live video in grid rank `0` | Zero LiveKit room reconnect |
+| Floor ends (`null`) or transfers (`A → B`) | Keeps seeing all enabled cameras | Immediately unsubscribes `A` (`!isLocal && !isSubscribed` → instant avatar fallback, no frozen frame) and subscribes `B` | Zero LiveKit room reconnect |
+| Chairperson enables camera (featured slot) | Sees own preview / Chair video | Subscribed and visible to everyone (`h540` cap) | — |
+| Chairperson camera during non-chair screen share (grid rank `-1`) | Relocated Chair tile stays visible | Stays subscribed and visible to everyone; `adaptiveStream` downshifts to grid-tile layer | — |
+| Delegated Manager viewing others | Subscribes to all remote cameras (`can.manageMeeting === true`) | N/A | Same viewing rule as Chairperson |
+| Delegated Manager enables own camera (no floor vs with floor) | Chairperson sees video; Delegate sees own preview | Avatar when no floor; live video to everyone while `currentTalkMemberId === managerMemberId` | Follows regular-member publish visibility |
+| Mid-meeting delegation grant / revoke (`managerMemberId`) | Promoted delegate immediately subscribes to all cameras; revoked delegate immediately drops non-chair/non-floor cameras to avatars | Unaffected | Reconciled in reactive `useEffect`; zero room reconnect |
+| Active screen share (Chair, Delegate, or granted member) | Sees screen share in featured slot (`fit="contain"`) | `ScreenShare` always subscribed for everyone | Camera ↔ screen share mutual exclusion turns presenter camera off |
+| Small vs large meetings (e.g. 8 vs 40 participants) | Unified policy always active | Unified policy always active | No participant-count threshold, no mid-meeting mode flip |
+| Microphone audio & mute-all | `Microphone` always subscribed regardless of floor, scroll, or overlay | Same (`AudioPresets.speech`, 24 kbps, `dtx: true`, `red: true`) | Cooperative mute-all unchanged |
+
+#### 5.8.2 Viewport, scroll, overlay, reconnect & architecture rationale
+
+Room tuning (`ROOM_OPTIONS`, always active across all meetings):
+
+| Option | Value | Purpose |
+|---|---|---|
+| `adaptiveStream` | `{ pixelDensity: 1, pauseVideoInBackground: false }` | Match downloaded simulcast layer to actual `<video>` tile size (`pixelDensity: 1` avoids 4× HiDPI bitrate on small grid tiles); pause scrolled off-screen and hidden expanded-mode grid tiles; keep video active on tab switch |
+| `dynacast` | `false` | Deliberately kept off so simulcast layers stay hot with zero resume delay when a member gains the floor (§10.7) |
+| `videoCaptureDefaults.resolution` | `VideoPresets.h540.resolution` (`960×540`, `25fps`) | Cap camera capture resolution for balanced bandwidth |
+| `publishDefaults.videoEncoding` | `VideoPresets.h540.encoding` (`800 kbps` max) | Cap camera bitrate while keeping `screenShareEncoding` at SDK default `h1080fps15` |
+| `publishDefaults.audioPreset` | `AudioPresets.speech` (`24 kbps`) | Speech-tuned Opus bitrate (keeps `dtx: true`, `red: true`) |
+
+Observed `livekit-client@2.21.0` runtime mechanics:
+
+- **Long-list scrolling (`IntersectionObserver`):** `BroadcastVideoAttach` attaches remote video via `track.attach(el)` on a sized `<video>` element, registering LiveKit's asynchronous browser `IntersectionObserver` + `ResizeObserver` (zero `scroll` event listeners, zero React re-renders, zero SDP renegotiation). When a tile scrolls out of the viewport (e.g. a manager scrolling a 40-member grid), LiveKit waits `REACTION_DELAY = 100ms` (hysteresis against rapid scroll flicker) and sends a lightweight `UpdateTrackSettings { disabled: true }` so the SFU stops forwarding RTP packets for that tile. Scrolling back in sends `disabled: false` immediately (~0.2–0.5s until the next keyframe resumes motion). Applies to **video only** — remote audio keeps playing while off-screen.
+- **Expanded screen share:** unmounting the remote grid detaches grid `<video>` elements, so `adaptiveStream` automatically pauses hidden grid cameras until collapsed.
+- **Internal drawer overlays (`MeetingPageOverlay`, `z={3}`):** the stage stays mounted underneath and `IntersectionObserver` ignores z-index occlusion, so visible tiles stay live with zero reconnect/resume flicker when closing the overlay.
+- **Background browser tabs:** `pauseVideoInBackground: false` intentionally keeps video flowing on tab switch.
+- **Reconnect & signal-drop recovery (`resync = true`):** reconciliation guards on `publication.isDesired !== desired` to avoid redundant `UpdateSubscription` signals. On `ConnectionState.Connected` **only**, `resync = true` additionally cleans up any stale unsubscribed track (`!desired && !!publication.track` — recovering from a `setSubscribed(false)` silently dropped during the ~250ms WebSocket-close window before `SignalReconnecting`) and retries a missing desired track (`desired && !publication.track` — recovering once from a prior `TrackSubscriptionFailed` without looping).
+- **Why subscriber-side `autoSubscribe: false` instead of publisher-side `setTrackSubscriptionPermissions`:** disabling `allParticipantsAllowed` on a publisher blocks `Microphone` for every omitted identity, forcing every camera-on member to resend an O(N) identity allowlist on every join/leave just to keep audio audible. Subscriber-side `autoSubscribe: false` + `setSubscribed` governs `Camera`, `Microphone`, and `ScreenShare` independently in one reconciler with zero backend or token changes.
+
+#### 5.8.3 Operational bandwidth & quota sizing
+
+Estimated 1-hour downstream (egress) comparison grounded in `livekit-client@2.21.0` presets (prior defaults: `h720` ~1.2 Mbps realistic avg / 1.7 Mbps cap, `adaptiveStream: false`, `autoSubscribe: true`; shipped profile: `h540` 800 kbps cap, `h180` 160 kbps low simulcast layer for grid tiles, `AudioPresets.speech` 24 kbps + selective camera visibility):
+
+| 1-hour meeting scenario | Prior defaults | Shipped profile | Downstream reduction |
+|---|---|---|---|
+| **40 participants**, 10 member cams + Chair (1 floor) | 429 video streams (~232 GB/hr) | 87 video streams (~12–14 GB/hr; +9 small tiles if a delegated manager is active) | **~94%** |
+| **40 participants**, all 40 cams on (1 floor) | 1,560 video streams (~842 GB/hr) | 116 video streams max (~15 GB/hr max; lower as manager off-screen tiles pause) | **~98%** |
+| **8 participants**, all 8 cams on (1 floor) | 56 video streams (~30 GB/hr) | 20 video streams (~2.6 GB/hr) | **~91%** |
+
+**Quota note (LiveKit Cloud Free Build tier):** participant connection minutes (`5,000 min/month = connected participants × minutes`) are unchanged by camera visibility; only downstream egress (`50 GB/month`) and browser decode load are reduced. Because the free-tier egress-to-minute ratio is `50 GB / 5,000 min = 10 MB/min ≈ 1.33 Mbps` average downstream per participant, keeping non-manager viewers at ~0.5–0.7 Mbps total (Chair featured + active floor small tile + speech audio) ensures egress no longer exhausts ahead of participant minutes.
 
 ## 6) Stage component — `MeetingLiveBroadcast`
 
@@ -350,11 +418,11 @@ Copy rules observed here: a toggle label states the **current state** (never the
 4. **`unauthorized` is sticky until the next attempt.** A denied camera/mic permission shows the off state; there is no browser-permission recovery guidance, and the status only changes when the user presses the control again.
 5. **Sound is off by default and needs a gesture** (browser autoplay policy). If the browser refuses `startAudio()`, the switch falls back to muted with no explanatory copy.
 6. **A source-muted microphone is indistinguishable in the UI.** If the OS or headset mutes the device, the publication still exists and stays attached, so remote peers see "mic on" and hear silence. Nothing in the app can detect or fix that — it is an operator-side check during incident triage.
-7. **The grid is unbounded.** Every remote peer gets a tile (3 / 2 / 1 columns); there is no pagination, virtualization, or subscription throttling, so a large meeting scales linearly in tiles and subscribed tracks.
+7. **The grid is unbounded, and selective camera visibility is client-side only.** Every remote peer still gets a tile (3 / 2 / 1 columns; no pagination or virtualization), while remote **camera** subscriptions are selectively gated (`autoSubscribe: false` + `setSubscribed` via `can.manageMeeting || chairId || currentTalkMemberId`) and down-scaled by `adaptiveStream` (`pixelDensity: 1`, `pauseVideoInBackground: false`) + `VideoPresets.h540` / `AudioPresets.speech`. Two explicit ceilings apply: (a) **no server-side privacy/subscription enforcement** — LiveKit JWTs still carry default `canSubscribe: true`, so a modified client could subscribe to any published camera (real enforcement would require server-side LiveKit track permissions or `updateSubscriptions`); (b) **`dynacast: false` uplink tradeoff** — because `dynacast` is intentionally left off alongside default `simulcast: true`, an enabled camera continues encoding and uploading its simulcast layers to the SFU even when zero remote viewers are subscribed to it (LiveKit Cloud meters downstream egress, not upstream).
 8. **Every roster member gets LiveKit's default grant** (publish + subscribe). `MeetingParticipant.type` is not mapped to publish permissions, so a `VIEWER` can publish media as far as LiveKit is concerned.
 9. **Media join is not attendance.** Connecting to the room does not write `attended_at` / `left_at`; attendance stays on the session/socket path.
 10. **In-process `STARTED` peek** ceiling is inherited from the backend controller: a Node process without the live registry entry answers `MEETING_NOT_LIVE`, which the hook surfaces as broadcast `error` (`../backend/contracts/livekit-media-plane.md` §6.4).
-11. **Talk-queue chrome is live-map only, and media never follows it.** The hand badge, floor rail, and grid ordering are driven by `talkTurn` / `currentTalkMemberId`; holding the floor grants no publish permission, unmutes nothing, and does not change the featured tile. A chair who wants only the floor holder heard still uses cooperative mute-all (ceilings 1–2). Queue ordering ceilings (client-allocated `talkTurn`, no durable trace): `organization-host-routing.md` §8 limits 14–15.
+11. **Talk-queue chrome is live-map only, and the floor grants no publish/mute control.** The hand badge, floor rail, and grid ordering are driven by `talkTurn` / `currentTalkMemberId`; holding the floor grants no publish permission, unmutes nothing, and never swaps the featured tile. Active `currentTalkMemberId` (floor holder only, never queued `talkTurn`) now enables client-side remote camera subscription for non-manager viewers (§5.8). A chair who wants only the floor holder heard still uses cooperative mute-all (ceilings 1–2). Queue ordering ceilings (client-allocated `talkTurn`, no durable trace): `organization-host-routing.md` §8 limits 14–15.
 12. **Screen share is permissioned via UI/CRDT gate only, video-only, and single-active.** `can.shareScreen` opens the switch for chair, active delegated manager, or the single present non-manager matching `meeting.screenShareMemberId` (one-shot auto-release on stop), and the stage renders one `activeScreenPeer` in the featured slot (priority: chair → delegate → `screenShareMemberId` → peer id; relocating chair camera to grid rank `-1` while a non-chair presents; chair share cannot be preempted by a remote delegate grant), but LiveKit JWT grants do not restrict `canPublishSources` by `MeetingParticipant.type` (ceiling 8). Capture always passes `{ audio: false }` (no tab/system audio). On unsupported browsers (`!screenShareSupported`, e.g. most mobile browsers) or while `remoteChairSharing` is true for non-chairs, the switch renders disabled via `Utils` `disabled` + `opc={0.55}` + `aria-disabled="true"` + `title` / `aria-label` (`screenShareUnsupportedHint` or `screenShareChairActive`).
 
 ## 11) Failure modes
@@ -374,6 +442,8 @@ Copy rules observed here: a toggle label states the **current state** (never the
 | Chairperson starts sharing while delegated manager or granted member shares | `remoteChairSharing` disables non-chair switches (`screenShareChairActive`) and stops non-chair screen share; remote delegate grants never preempt an active chair share (`isLocalScreenShareGrant`) |
 | Browser blocks audio playback | `soundStatus` reverts to `muted` |
 | Peer mutes camera | Publication `isMuted` → `videoTrack: null` → avatar tile (no black or white frame) |
+| Non-manager views non-chair / non-floor peer with camera on | Camera publication stays unsubscribed (`autoSubscribe: false` / `!isSubscribed`) → `videoTrack: null` → avatar tile (zero extra badges or blank frames); local preview stays visible to the publisher |
+| Signal resume / reconnect after WS drop | `ConnectionState.Connected` runs `reconcileRoomSubscriptions(..., true)` (`resync = true`) so any dropped unsubscribe (`!desired && !!track`) is re-sent and any failed subscribe (`desired && !track`) is retried once |
 | Peer mutes mic | Track stays attached; audio goes silent without tearing down playback |
 | Chair not connected to the room | Featured tile renders the roster avatar and name |
 | Meeting leaves `STARTED` / component unmounts | Effect cleanup disconnects the room and resets media state to `muted` |
@@ -449,7 +519,7 @@ Full inventory for that change set (session actions, chair page, drawer pulse, h
 
 Full inventory (incl. governance mirrors): `organization-host-routing.md` §10v.
 
-### Delegated manager + permissioned screen-share follow-up (latest change set)
+### Delegated manager + permissioned screen-share follow-up (later change set)
 
 | Path | State | Where described |
 |---|---|---|
@@ -458,6 +528,15 @@ Full inventory (incl. governance mirrors): `organization-host-routing.md` §10v.
 | `src/resources/translations/ar.ts`, `src/resources/translations/en.ts` | modified — `broadcast.grantScreenShareAria`, `revokeScreenShareAria`, `screenShareChairActive` | §9 |
 
 Full cross-repo inventory (backend live map & socket controllers + website shell/attendance/talk/decisions/broadcast): `organization-host-routing.md` §10w.
+
+### Selective camera visibility & room quality tuning follow-up (latest change set)
+
+| Path | State | Where described |
+|---|---|---|
+| `src/app/ui/components/meeting/hooks/useMeetingLiveKitRoom.ts` | modified — `ROOM_OPTIONS` (`adaptiveStream: { pixelDensity: 1, pauseVideoInBackground: false }`, `dynacast: false`, `VideoPresets.h540`, `AudioPresets.speech`), `ROOM_CONNECT_OPTIONS = { autoSubscribe: false }`, `useMeetingLiveSession()` policy read (`can.manageMeeting`, `chairId`, `currentTalkMemberId`), `shouldSubscribePublication` allowlist, `reconcile*` helpers with `Connected` `resync = true`, policy `useEffect` without room reconnect, `ParticipantConnected` / `TrackPublished` listeners, remote-only `!isLocal && !isSubscribed` drop in `readPeer` | §1, §3, §5, §5.3, §5.7, §5.8 (§5.8.1–§5.8.3), §10.7, §10.11, §11 |
+| `lib/tsconfig.tsbuildinfo` | generated by `yarn type-check` — incremental TypeScript cache; not behavioral, excluded from narrative | — |
+
+Full cross-repo inventory (website hook + root docs/rules/skills): `organization-host-routing.md` §10x.
 
 ## 13) Verification
 
@@ -470,10 +549,16 @@ Full cross-repo inventory (backend live map & socket controllers + website shell
 - Break the socket handshake instead: `MeetingLinkingScreen` FAILED shows the shared error card with the linking copy.
 - Hand control (non-chair browser, including delegated manager): absent for the chair; raising flips the label to the cancel copy, shows the hand-with-slash icon, puts a hand badge on that member's tile in every browser, and pulses the managers' `talkQueue` drawer tile. Narrow the window under `SW.max_sm`: the label is replaced by the ahead-count. Granting the floor from the manager `talkQueue` page swaps the badge for the mic disc plus the accent rail and moves the tile first in the grid.
 - Screen share (chair, delegated manager, and granted member): switch is visible to chair, active delegated manager, and the single present non-manager granted `screenShareMemberId`; starting screen share turns camera off automatically, shows `BroadcastLocalScreenPlaceholder` to the presenter, relocates the chairperson's camera to grid rank `-1` when a non-chair presents, and renders `objectFit: "contain"` screen video with opaque badge + Expand/Minimize to all remote viewers (including the chairperson viewing a member's screen); cancelling the browser picker leaves camera and one-shot permission untouched; stopping share (in-app or browser native "Stop sharing") resets the switch, auto-releases a non-manager's one-shot grant, exits viewer expanded view, and restores the chairperson to the featured slot; revoking or reassigning stops an active non-manager share immediately; chairperson sharing preempts non-chair shares (`screenShareChairActive`), while a remote delegate grant never preempts an active chairperson share; unsupported browser shows disabled switch with hint while viewers can still watch and expand.
+- Selective camera visibility (3+ browsers: Chairperson, Delegated Manager, Regular Member A, Regular Member B):
+  - Member A enables camera without floor → Chairperson and Delegated Manager see Member A's video, Member A sees own local preview, Member B sees Member A's avatar (no black frame, no extra badge).
+  - Chairperson enables camera → every participant sees Chairperson's video both in the featured slot and when relocated to grid rank `-1` while a non-chair shares screen.
+  - Member A raises hand (queued only) → Member B still sees Member A's avatar; once manager grants talk floor (`currentTalkMemberId = A`), Member B immediately sees Member A's video; ending floor or granting floor to Member B immediately drops Member A back to avatar for non-managers without disconnecting the LiveKit room.
+  - Delegated Manager enables camera without floor → Chairperson sees video, Delegated Manager sees own local preview, regular members see avatar until Delegated Manager holds the floor; revoking delegation immediately drops non-chair/non-floor cameras back to avatars for the former delegate.
+  - Mic audio and active screen share remain audible/visible to everyone across all transitions, and opening internal drawer pages (`MeetingPageOverlay`) or switching browser tabs keeps video flowing (`pauseVideoInBackground: false`).
 
 ## 14) Related
 
-- `organization-host-routing.md` §5.3–§5.5, §8, §10m — session, shell, limits, change-set inventory
+- `organization-host-routing.md` §5.3–§5.5, §8, §10m, §10o, §10v–§10x — session, shell, limits, change-set inventories
 - `../backend/contracts/livekit-media-plane.md` — helper, join-token HTTP, participant JWT cache
 - `../backend/contracts/meeting-participant-domain.md` §3.7 — `livekit_*` columns (never on GQL)
 - `../backend/contracts/meeting-realtime-socket.md` — the socket plane the session rides on
