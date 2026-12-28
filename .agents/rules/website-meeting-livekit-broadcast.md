@@ -1,7 +1,7 @@
 ---
 trigger: glob
 globs: "**/website/src/app/ui/components/meeting/MeetingLiveBroadcast.tsx, **/website/src/app/ui/components/meeting/MeetingHandRaisedOffIcon.tsx, **/website/src/app/ui/components/meeting/hooks/useMeetingLiveKitRoom.ts, **/website/src/app/ui/components/meeting/hooks/useMeetingLiveKitToken.ts"
-description: "Website Meeting broadcast client — useMeetingLiveKitRoom room ownership, track attach lifecycle, mic vs sound, cooperative mute-all, MeetingLiveBroadcast stage, raise-hand control and tile queue badges"
+description: "Website Meeting broadcast client — useMeetingLiveKitRoom room ownership, track attach lifecycle, mic vs sound, chair screen share + camera mutual exclusion, cooperative mute-all, MeetingLiveBroadcast stage + viewer expand/minimize, raise-hand control and tile queue badges"
 ---
 
 # Website Meeting broadcast (LiveKit client)
@@ -22,14 +22,24 @@ Workflow: `.agents/skills/website-meeting-broadcast/SKILL.md`.
 
 - The attach effect depends on **`track` only**. Adding a UI flag to it makes React `detach` → pause → clear `srcObject`, cancelling authorized playback.
 - Element mute is imperative in its own effect (`el.muted = soundMuted`) — no React-controlled `muted` attribute on an attached element.
-- `<audio>` carries **no** `autoPlay` / `playsInline` (playback belongs to `attach()` + `startAudio()`); `<video>` stays `muted` + `autoPlay` + `playsInline`.
-- `readPeer`: muted camera publication → `videoTrack: null` (avatar tile). Muted mic publication → **keep** the track attached.
+- `<audio>` carries **no** `autoPlay` / `playsInline` (playback belongs to `attach()` + `startAudio()`); `<video>` stays `muted` + `autoPlay` + `playsInline` with `position: "absolute", inset: 0` inside the `relative` tile (`objectFit: fit`, `"cover"` for cameras and `"contain"` for screen share — never add `fit` to the `[track]`-only attach effect). Because `<video>` is absolutely positioned with `z-index: auto`, every positioned tile overlay (including the `hasFloor` accent rail, top-end row, and bottom-start badge/chip) MUST render **after** `<BroadcastVideoAttach>` in DOM order so `<video>` never paints over it.
+- `readPeer`: muted camera or screen-share publication → `videoTrack: null` / `screenShareTrack: null`. Muted mic publication → **keep** the track attached.
+- Bind `RoomEvent.TrackUnpublished` alongside `TrackUnsubscribed`, and reconcile local `screenShareStatus` / `videoStatus` inside `syncPeers` without clobbering `"unauthorized"` (catches browser native "Stop sharing" via `LocalTrackUnpublished`).
 
 ## Mic vs sound
 
 - Mic = my publish. Sound = my local playback. Two states, two controls, never merged.
 - `soundStatus` starts `muted` on mount and after every reset (browser autoplay gate). Enabling calls `room.startAudio()` inside the click stack; on rejection revert to `muted`.
-- Nothing auto-publishes on connect; `videoStatus` / `micStatus` start `muted` and a publish rejection yields `unauthorized` (an output status, never an input).
+- Nothing auto-publishes on connect; `videoStatus` / `micStatus` / `screenShareStatus` start `muted` and a publish rejection yields `unauthorized` (an output status, never an input; never set `screenShareStatus` to `"unauthorized"` on a failed disable).
+
+## Screen share
+
+- Chair-only via UI gate `can.shareScreen` (`isChair && status === "STARTED"`); video-only (`setScreenShareEnabled(true, { audio: false })`). Keep `screenShareSupported` SSR-safe (`useEffect` check of `navigator.mediaDevices?.getDisplayMedia`) and show the chair switch disabled with `title` / `aria-label` when unsupported.
+- Guard screen-share enable with an in-flight ref (`screenSharePendingRef`), and guard both `.then()` and `.catch()` in `setPublishEnabled` against stale/disconnected rooms (stopping & unpublishing newly resolved tracks if the room disconnected while the picker was open).
+- Camera and screen share are mutually exclusive on **verified publish success only** (confirm live unmuted publication before quietly disabling the opposite track; rely solely on `syncPeers(room)` as the single reconciler in both mutual-exclusion `.then()` callbacks so `"unauthorized"` is never clobbered; picker cancel leaves camera untouched).
+- Render only the chairperson's `screenShareTrack` in the featured chair slot (chair's camera never moves into the remote grid). The chair sees `BroadcastLocalScreenPlaceholder` (avoiding infinite mirror); remote viewers see `fit="contain"` video plus opaque (`cardBackground` + `inputBorder`) screen-share badge and top-end Expand / Minimize button. Do **not** set `dir="auto"` on tile overlays or badges inside `<Flex>` (`stylis-plugin-rtl` flips CSS `direction: "ltr"` → `"rtl"` in Arabic automatically, whereas `dir="auto"` flips English LTR badges to RTL when a participant name is Arabic).
+- Expanding preserves Featured `<Col>` at child index `0` inside `<Flex>` so `BroadcastVideoAttach` never unmounts/remounts (W60), keeps remote `BroadcastMicAttach` outside `<Flex>`, and auto-exits via both derived `expanded = canExpandScreen && screenExpanded` and `useEffect` reset.
+- Known and accepted: LiveKit JWT grants do not restrict `canPublishSources` by `MeetingParticipant.type` — do not describe the UI gate as server authorization.
 
 ## Mute-all
 
@@ -41,7 +51,7 @@ Workflow: `.agents/skills/website-meeting-broadcast/SKILL.md`.
 
 - Exclusive states only: media stack (`connected`) **or** `Loadable` (`connecting` / `idle`) **or** `LaneFailed` (`error`). No spinner or error card layered over live tiles.
 - Failure copy goes through shared `LaneFailed` with `title` / `description`; pass `onRetry` only when a real retry path exists.
-- Tiles keep `asp={16 / 9}` with the avatar placeholder when there is no track; identity (name / avatar) prefers the session roster, LiveKit `name` is the fallback only.
+- Tiles keep `asp={16 / 9}` with the avatar placeholder when there is no track (sole exception: remote viewer expanded screen share drops `asp` for `flx_1` + `minH={12}` inside the single scroll owner to fill stage height with `objectFit: "contain"`); identity (name / avatar) prefers the session roster, LiveKit `name` is the fallback only.
 - **One scroll owner** wraps featured chair + remote grid (`flx_1` / `minH={0}` / `overflowY: auto` + `customScroll` on org `iconSecondary`). The featured tile scrolls with the roster — do not park it outside the scroll column (`flexShrink: 0` strip or sticky featured).
 - Controls float over the stage: `Absolute` (`b`, full width, `z={2}`, `pointerEvents: none`) + compact inner `Row` (`cardBackground`, `card.radius`, `shd={3}`, **no** border, `pointerEvents: auto`). Label states the current state (`Sound is on`), accessible name is the control noun (`Sound`), `aria-pressed` carries state, label hides at `SW.max_sm`. `MeetingPageOverlay` must stay above the bar (`z={3}`).
 - Colors come from `useOrganization().colors` (`organization?.colors ?? defaultOrganizationColors()`), never `semanticColor` directly in this surface. Accent in that map is already paint-clamped (W62).

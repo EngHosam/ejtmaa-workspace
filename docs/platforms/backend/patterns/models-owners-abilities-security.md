@@ -1,4 +1,4 @@
-﻿# Models, Owners, Abilities, and Security
+# Models, Owners, Abilities, and Security
 
 ## 1) Model Layer Scope
 
@@ -111,7 +111,7 @@ This matches the Ejtmaa three-level authorization model:
 `joi_rules.ts` provides identity-safe model extraction:
 - `Model().Opt(joi)` resolves numeric ID, select option, or model instance.
 - Facts validators can auto-load linked `user` in external validation step.
-- `isMobile`, `isMultiLang(joi, minLength?, optional?)`, and actor fact validators centralize common constraints. Optional MultiLang: null, both-empty strings, or filled `{ ar, en }` with `.trim().min(minLength)`; empty pair custom-maps to `null`.
+- `isMobile` (customer auth/profile), `isInternationalMobile` (member E.164 digits without `+` or `00`, `/^[1-9][0-9]{7,14}$/`, error code `mobile.international`), `isMultiLang(joi, minLength?, optional?)`, and actor fact validators centralize common constraints. Optional MultiLang: null, both-empty strings, or filled `{ ar, en }` with `.trim().min(minLength)`; empty pair custom-maps to `null`.
 - `isPlan(joi)` resolves a Plan via `Plan().Opt`.
 
 Guideline:

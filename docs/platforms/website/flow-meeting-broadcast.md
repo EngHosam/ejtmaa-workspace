@@ -13,6 +13,7 @@ Organization-host live A/V surface inside the Meeting shell. Shell / session con
 - `MeetingLiveBroadcast` replaced its temporary token probe with the real stage: featured chair tile + remote grid, per-track `<video>` / `<audio>` attach components, avatar placeholders, three control switches (camera / mic / sound), chair mute-all group.
 - Stage chrome (viewport-locked Meeting shell): featured + remote grid share **one** vertical scroll owner; media controls float over the stage (`Absolute`) in a compact elevated cluster; `MeetingPageOverlay` stacks above that bar.
 - Session capability `can.muteAllMedia` (chair + `STARTED`) gates the mute-all group.
+- Chair-only, video-only screen sharing (`can.shareScreen` + `useMeetingLiveKitRoom` `screenShareStatus` / `screenShareSupported` / `changeScreenShareStatus`, `audio: false`, camera ↔ screen share mutual exclusion, chair self-placeholder card, viewer in-stage expand/collapse with `objectFit: "contain"`).
 - `LaneFailed` accepts optional `title` / `description`; broadcast failure and `MeetingLinkingScreen` FAILED both use it instead of hand-rolled icon + message chrome.
 - i18n `ui.layouts.meetingLayout.broadcast.*` (ar + en) and `meetingLayout.linking.failedHint`.
 
@@ -20,7 +21,7 @@ Organization-host live A/V surface inside the Meeting shell. Shell / session con
 
 - Server-side or peer-side authority for mute-all (see §10.1).
 - LiveKit `roomAdmin` moderation (`mutePublishedTrack`, `removeParticipant`) from the website.
-- Screen share, active-speaker detection, device pickers, volume sliders, per-peer mute, pin/spotlight, recording / egress.
+- Screen-share audio (`Track.Source.ScreenShareAudio`), multi-presenter screen sharing, active-speaker detection, device pickers, volume sliders, per-peer mute, pin/spotlight, recording / egress.
 - Publish grants derived from `MeetingParticipant.type` (every roster member still gets LiveKit's default publish + subscribe grant).
 - Media-driven attendance writes (`attended_at` / `left_at` stay on the session/socket path).
 - In-UI retry for a failed room connection (page reload only), and any LiveKit `Room` tuning (`webAudioMix`, `adaptiveStream`, `dynacast` all stay at library defaults).
@@ -82,16 +83,18 @@ Takes **no arguments**. All inputs come from the token hook (which reads the liv
 | `status` | `"idle" \| "connecting" \| "connected" \| "error"` | Stage state (derived — see §5.2) |
 | `videoStatus` | `"enabled" \| "muted" \| "unauthorized"` | Local camera **publish** state |
 | `micStatus` | same | Local microphone **publish** state |
+| `screenShareStatus` | same | Local screen-share **publish** state (video-only, `audio: false`) |
+| `screenShareSupported` | `boolean` | SSR-safe client capability flag (`navigator.mediaDevices?.getDisplayMedia`) hydrated in `useEffect` |
 | `soundStatus` | `"enabled" \| "muted"` | Local **playback** of remote audio (never a publish state) |
 | `local` | `MeetingLiveKitPeer \| null` | Local participant projection |
 | `remotes` | `Record<string, MeetingLiveKitPeer>` | Remote peers keyed by LiveKit identity (= member id string) |
-| `changeVideoStatus` / `changeMicStatus` | `(status: MeetingLiveKitToggleStatus) => void` | Publish toggles |
+| `changeVideoStatus` / `changeMicStatus` / `changeScreenShareStatus` | `(status: MeetingLiveKitToggleStatus) => void` | Publish toggles |
 | `changeSoundStatus` | same signature | Local playback toggle |
 | `muteAllVideos` / `muteAllMics` | `() => void` | Publish a cooperative mute-all command |
 
 `MeetingLiveKitToggleStatus = Exclude<MeetingLiveKitMediaStatus, "unauthorized">` — callers may ask for `enabled` / `muted` only; `unauthorized` is an outcome the hook reports, never an input.
 
-`MeetingLiveKitPeer` = `{ participantId, name, videoTrack, micTrack }`.
+`MeetingLiveKitPeer` = `{ participantId, name, videoTrack, screenShareTrack, micTrack }`.
 
 ### 5.2 Status derivation
 
@@ -122,18 +125,20 @@ Read from publications, not from cached track events:
 | `participantId` | `participant.identity` | LiveKit identity is the member id string minted by the backend |
 | `name` | `participant.name \|\| participant.identity` | Display name resolution prefers the session roster in the component (§6.3) |
 | `videoTrack` | `getTrackPublication(Track.Source.Camera)` | **`null` when the publication is muted** — a muted camera produces no frames, so the tile must fall back to the avatar |
+| `screenShareTrack` | `getTrackPublication(Track.Source.ScreenShare)` | **`null` when the publication is muted** — rendered in the featured chair slot only (`audio: false`) |
 | `micTrack` | `getTrackPublication(Track.Source.Microphone)` | Kept even while muted — dropping it would detach the element and tear down audio playback (§6.2) |
 
-`syncPeers` rewrites both `local` and `remotes` on every relevant room event: `ParticipantConnected`, `ParticipantDisconnected`, `TrackSubscribed`, `TrackUnsubscribed`, `TrackMuted`, `TrackUnmuted`, `LocalTrackPublished`, `LocalTrackUnpublished`, and on `Connected`.
+`syncPeers` rewrites both `local` and `remotes` on every relevant room event: `ParticipantConnected`, `ParticipantDisconnected`, `TrackSubscribed`, `TrackUnsubscribed`, `TrackUnpublished`, `TrackMuted`, `TrackUnmuted`, `LocalTrackPublished`, `LocalTrackUnpublished`, and on `Connected`. It also reconciles `screenShareStatus` and `videoStatus` against live local publications without clobbering `"unauthorized"` — so clicking the browser's native floating "Stop sharing" bar (`RoomEvent.LocalTrackUnpublished`) immediately flips `screenShareStatus` back to `"muted"`.
 
 ### 5.4 Publish control
 
-`setPublishEnabled(kind, enable)` requires a room in `ConnectionState.Connected` (`connectedRoom` guard), then calls `setCameraEnabled` / `setMicrophoneEnabled`:
+`setPublishEnabled(kind, enable)` requires a room in `ConnectionState.Connected` (`connectedRoom` guard), guards screen-share enable with `canCaptureScreen()` and `screenSharePendingRef` (preventing duplicate `getDisplayMedia` pickers or LiveKit's 10-second pending-publish wait), then calls `setCameraEnabled` / `setMicrophoneEnabled` / `setScreenShareEnabled(true, { audio: false })` (or `setScreenShareEnabled(false)`):
 
-- resolve → status becomes `enabled` / `muted` and peers re-sync,
-- reject (denied browser permission, missing device) → status becomes `unauthorized`.
+- stale/disconnected room on settle (`roomRef.current !== room || room.state !== ConnectionState.Connected`) → stops & unpublishes any newly resolved track (`enable && pub?.track`) and returns without mutating state,
+- screen share and camera are **mutually exclusive on verified publish success only**: confirming a live unmuted `ScreenShare` publication quietly disables an active camera (`setCameraEnabled(false)`), and confirming a live unmuted `Camera` publication quietly disables an active screen share (`setScreenShareEnabled(false)`). Both mutual-exclusion `.then()` callbacks rely solely on `syncPeers(room)` as the single status reconciler (preserving `"unauthorized"` with no redundant manual setters). Cancelling the browser picker rejects without touching the camera,
+- reject (denied browser permission, missing device, cancelled picker) → status becomes `unauthorized` (never sets `screenShareStatus` to `"unauthorized"` on a failed disable).
 
-Nothing auto-publishes: the room connects with no camera and no mic, so a participant is silent and dark until they press a control. Both statuses start at `muted`.
+Nothing auto-publishes: the room connects with no camera, no mic, and no screen share, so a participant is silent and dark until they press a control. All three publish statuses start at `muted`.
 
 ### 5.5 Mic vs sound (two different controls)
 
@@ -173,11 +178,12 @@ One effect owns the room, keyed on `ready` / `token` / `url` plus the stable cal
 
 | Piece | Role |
 |---|---|
-| `BroadcastVideoAttach` | Attaches one video `Track` to a `<video autoPlay playsInline muted>` filling its tile (`objectFit: cover`) |
+| `BroadcastVideoAttach` | Attaches one video `Track` to an absolutely positioned `<video autoPlay playsInline muted>` (`position: "absolute", inset: 0`) filling its tile (`objectFit: fit`, `"cover"` for cameras and `"contain"` for screen share); `useEffect` depends on `[track]` only (W60). All positioned tile overlays (`hasFloor` accent rail, top-end row, bottom-start chip/badge) MUST render **after** it in DOM order so `<video>` never paints over them |
 | `BroadcastMicAttach` | Attaches one remote audio `Track` to a bare `<audio>`; applies local mute imperatively |
 | `BroadcastTileAvatar` | Round avatar (org `primaryActionBackground`) with image or `FiUser` on `actionIconOnFill`; `aria-hidden` |
-| `BroadcastVideoTile` | `16 / 9` tile (`asp`), org `inputBackground` + `inputBorder` + card radius, video **or** avatar placeholder, name chip pinned bottom-start, plus optional talk-queue chrome (below) |
-| `BroadcastStatusSwitch` | Camera / mic / sound button: state-derived label + icon, `aria-pressed`, fixed accessible name |
+| `BroadcastLocalScreenPlaceholder` | Clean centered card shown to the chair inside the featured tile while sharing (`FiMonitor` well, `screenShareSelfTitle`, primary Stop button) to avoid infinite mirroring |
+| `BroadcastVideoTile` | `16 / 9` tile (`asp`, dropped while expanded to fill stage height with `minH={12}`), org `inputBackground` + `inputBorder` + card radius, placeholder **or** video **or** avatar, top-end badge/expand `Row`, opaque screen-share badge or name chip pinned bottom-start |
+| `BroadcastStatusSwitch` | Camera / mic / sound / screen-share button: state-derived label + icon (`IconType`), `aria-pressed`, fixed accessible name, optional disabled state (`opc={0.55}`, `disabled`, `title`/`aria-label`/`aria-disabled`) |
 | `BroadcastChairButton` | Mute-all button (no pressed state) |
 | `BroadcastHandButton` | Non-chair raise / lower hand toggle (`aria-pressed`); accessible name equals the visible label |
 
@@ -219,7 +225,13 @@ The stage is one `relative` column carrying `aria-busy` (and a `connecting` acce
 
 **Scroll owner.** When `connected`, the media stack sits in one `Col` (`flx_1`, `minH={0}`, `overflowY: auto` + `customScroll` on org `iconSecondary`). That column is the **only** stage scroll owner — the page / shell must not grow with roster size.
 
-Media stack geometry (inside the scroll owner): a `Flex` that is a column by default and a row from `lg`, with `direction: "ltr"` on the default breakpoint so tile order stays visual, not logical. Bottom pad on the `Flex` (`pb={5}`) clears the floating action bar so the last grid row is reachable. The featured column is full width under `lg` and `50%` (`flex: 0 0 50%`) from `lg` (`alignItems: flex-start` on the row so the featured tile does not stretch to grid height). The remote grid is `Grid cols { default: 3, max_md: 2, max_sm: 1 }`.
+Media stack geometry (inside the scroll owner): a `Flex` that is a column by default and a row from `lg`, with `direction: "ltr"` on the default breakpoint so tile order stays visual, not logical. Bottom pad on the `Flex` (`pb={5}` for viewers / expanded view, `pb={8}` for the chair's 6-button bar) clears the floating action bar so the last grid row is reachable. The featured column is full width under `lg` and `50%` (`flex: 0 0 50%`) from `lg` (`alignItems: flex-start` on the row so the featured tile does not stretch to grid height). The remote grid is `Grid cols { default: 3, max_md: 2, max_sm: 1 }`.
+
+**Screen share in the featured slot & viewer expand mode.** Only the chairperson's `screenShareTrack` is rendered, always in the featured chair slot (the chair's camera never moves into the remote grid). When the chair shares:
+
+- The chair sees `BroadcastLocalScreenPlaceholder` instead of mirrored screen video, with an opaque screen-share bottom-start badge (`cardBackground` + `inputBorder` + `FiMonitor`) and no expand button.
+- Remote viewers see the screen share with `objectFit: "contain"`, the opaque screen-share badge, and an opaque top-end Expand / Minimize button (`cardBackground` + `inputBorder`, `FiMaximize2` / `FiMinimize2`, icon-only under `SW.max_sm`). Do not set `dir="auto"` on tile overlays inside `<Flex>`: `stylis-plugin-rtl` flips CSS `direction: "ltr"` to `"rtl"` in Arabic automatically, whereas `dir="auto"` flips English LTR badges to RTL when a participant has an Arabic name.
+- Expanding keeps Featured `<Col>` at child index `0` inside `<Flex>` (so `BroadcastVideoAttach` never unmounts/remounts, W60), switches `<Flex>` to `flx="1 0 auto"`, `minH="100%"`, column direction, hides the remote grid `<Col>` (remote `BroadcastMicAttach` elements stay mounted outside `<Flex>`), and lets the featured tile fill the stage height above the floating bar. `expanded` is derived (`canExpandScreen && screenExpanded`) and reset in `useEffect` when sharing stops.
 
 **Featured tile scrolls with the roster.** The chair tile is a sibling of the grid **inside** the same scroll owner — not a sticky / flex-shrink-0 strip outside it. Scrolling the stage moves featured and remotes together.
 
@@ -249,12 +261,12 @@ Controls are **not** an in-flow sibling that reserves stage height. They float o
 
 `MeetingPageOverlay` mounts at `z={3}` (sibling under `MeetingContent`) so exclusive floating pages cover the bar. Do not lower the overlay below the bar without isolating the broadcast stacking context.
 
-Inside the cluster: three `BroadcastStatusSwitch` buttons — camera, mic, sound — each with:
+Inside the cluster: three `BroadcastStatusSwitch` buttons — camera, mic, sound — plus a fourth chair-only screen-share switch (`can.shareScreen`, `LuScreenShare` / `LuScreenShareOff`), each with:
 
-- label from state (`videoOn` / `videoOff`, `micOn` / `micOff`, `soundOn` / `soundOff`) so an active control never reads as its own inverse action,
-- a fixed accessible name naming the control (`videoAria` / `micAria` / `soundAria`) because `aria-pressed` already carries the state,
+- label from state (`videoOn` / `videoOff`, `micOn` / `micOff`, `soundOn` / `soundOff`, `screenShareOn` / `screenShareOff` / `screenShareUnsupported`) so an active control never reads as its own inverse action,
+- a fixed accessible name naming the control (`videoAria` / `micAria` / `soundAria` / `screenShareAria`; replaced by `screenShareUnsupportedHint` when disabled) because `aria-pressed` already carries the state,
 - label hidden at `SW.max_sm` (icon-only on phones; the accessible name still applies),
-- enabled chrome = org `primaryActionBackground` + `primaryActionText`; otherwise `inputBackground` + `textPrimary`.
+- enabled chrome = org `primaryActionBackground` + `primaryActionText`; otherwise `inputBackground` + `textPrimary`; unsupported screen-share renders disabled (`opc={0.55}`, `disabled`, `title`/`aria-label`/`aria-disabled`).
 
 The chair mute-all pair sits in its own grouped well (`sectionAccentBackground` + `subtleDivider`) so it reads as moderation, not as a personal control, and renders only when `can.muteAllMedia` (§7).
 
@@ -273,9 +285,9 @@ The chair mute-all pair sits in its own grouped well (`sectionAccentBackground` 
 
 ## 7) Session capability
 
-`MeetingLiveCapability` gains `muteAllMedia`, resolved in `resolveCan` as `isChair && status === "STARTED"` (and therefore `false` whenever linking is not READY, via `canNone()`).
+`MeetingLiveCapability` includes `muteAllMedia` and `shareScreen`, both resolved in `resolveCan` as `isChair && status === "STARTED"` (and therefore `false` whenever linking is not READY, via `canNone()`).
 
-It is a **UI gate only**, in the same family as `can.enterLive`: there is no `actions.muteAllMedia`, because the command travels on the LiveKit data channel rather than the Yjs session document. Reading it from the component keeps role logic in the session contract instead of a local `me?.type` check, and switches the button off the moment the meeting ends. Governance: `.cursor/rules/website-meeting-live-session.mdc`.
+Both are **UI gates only**, in the same family as `can.enterLive`: there is no `actions.muteAllMedia` or `actions.shareScreen`, because mute-all travels on the LiveKit data channel and screen share rides LiveKit media tracks rather than the Yjs session document. Reading them from the component keeps role logic in the session contract instead of a local `me?.type` check, and switches both controls off the moment the meeting ends. Governance: `.cursor/rules/website-meeting-live-session.mdc`.
 
 ## 8) Shared failure chrome
 
@@ -309,6 +321,14 @@ It is a **UI gate only**, in the same family as `can.enterLive`: there is no `ac
 | `handRaised` | Cancel request (`:turn`) | إلغاء الطلب (`:turn`) |
 | `tileQueuedAria` | In the talk queue | في طابور الحديث |
 | `tileFloorAria` | Has the floor | معه الكلمة |
+| `screenShareOn` / `screenShareOff` | Screen share is on / Screen share is off | مشاركة الشاشة تعمل / مشاركة الشاشة متوقفة |
+| `screenShareUnsupported` | Screen share unsupported | مشاركة الشاشة غير مدعومة |
+| `screenShareUnsupportedHint` | This browser does not support screen sharing | هذا المتصفح لا يدعم مشاركة الشاشة |
+| `screenShareAria` | Screen share | مشاركة الشاشة |
+| `screenShareBadge` | `:name`'s screen | شاشة `:name` |
+| `screenShareSelfTitle` | You are sharing your screen | أنت تشارك شاشتك الآن |
+| `screenShareStop` | Stop sharing | إيقاف المشاركة |
+| `screenShareExpand` / `screenShareCollapse` | Expand screen / Minimize screen | تكبير الشاشة / تصغير الشاشة |
 
 Copy rules observed here: a toggle label states the **current state** (never the inverse action), the accessible name is a **noun** for the control, and the mute-all accessible name says "everyone else" because LiveKit excludes the sender. The hand control is the deliberate exception — `handRaised` names the cancel action, so it ships **without** a separate aria key and reuses the visible label as its accessible name (§6.4). Do not reintroduce a `handAria` / `handQueueAria` key; a fixed noun there would contradict the label the user reads.
 
@@ -329,6 +349,7 @@ Copy rules observed here: a toggle label states the **current state** (never the
 9. **Media join is not attendance.** Connecting to the room does not write `attended_at` / `left_at`; attendance stays on the session/socket path.
 10. **In-process `STARTED` peek** ceiling is inherited from the backend controller: a Node process without the live registry entry answers `MEETING_NOT_LIVE`, which the hook surfaces as broadcast `error` (`../backend/contracts/livekit-media-plane.md` §6.4).
 11. **Talk-queue chrome is live-map only, and media never follows it.** The hand badge, floor rail, and grid ordering are driven by `talkTurn` / `currentTalkMemberId`; holding the floor grants no publish permission, unmutes nothing, and does not change the featured tile. A chair who wants only the floor holder heard still uses cooperative mute-all (ceilings 1–2). Queue ordering ceilings (client-allocated `talkTurn`, no durable trace): `organization-host-routing.md` §8 limits 14–15.
+12. **Screen share is chair-only via UI gate only, video-only, and single-presenter.** `can.shareScreen` hides the switch for non-chairs and the stage only reads the chairperson's `screenShareTrack`, but LiveKit JWT grants do not restrict `canPublishSources` by `MeetingParticipant.type` (ceiling 8). Capture always passes `{ audio: false }` (no tab/system audio). On unsupported browsers (`!screenShareSupported`, e.g. most mobile browsers), the chair's switch renders disabled via `Utils` `disabled` + `opc={0.55}` + `aria-disabled="true"` + `title` / `aria-label` (omitting native HTML `disabled` so hover tooltips and keyboard focus remain reachable; icon-only under `SW.max_sm`).
 
 ## 11) Failure modes
 
@@ -341,6 +362,9 @@ Copy rules observed here: a toggle label states the **current state** (never the
 | `Room.connect` rejects (bad/expired JWT, unreachable host) | `disconnectRoom("error")` → `LaneFailed` |
 | Server or network drops the room | `ConnectionState.Disconnected` → `error` (LiveKit's own reconnect attempts surface as `connecting` first) |
 | Camera / mic permission denied | That control's status → `unauthorized`; the other controls keep working |
+| Screen share picker cancelled or denied | `screenShareStatus` → `unauthorized` (retryable on next click); chair's active camera stays untouched |
+| Chair clicks browser native "Stop sharing" bar | LiveKit fires `LocalTrackUnpublished` → `syncPeers` resets `screenShareStatus` to `muted` and clears the chair placeholder; viewers auto-exit expanded mode |
+| Unsupported browser (no `getDisplayMedia`) | Chair's screen-share switch renders disabled with `screenShareUnsupportedHint`; viewers still watch and expand the chair's screen share normally |
 | Browser blocks audio playback | `soundStatus` reverts to `muted` |
 | Peer mutes camera | Publication `isMuted` → `videoTrack: null` → avatar tile (no black or white frame) |
 | Peer mutes mic | Track stays attached; audio goes silent without tearing down playback |
@@ -407,6 +431,17 @@ Copy rules observed here: a toggle label states the **current state** (never the
 
 Full inventory for that change set (session actions, chair page, drawer pulse, header cleanup): `organization-host-routing.md` §10o.
 
+### Screen-share follow-up (later change set)
+
+| Path | State | Where described |
+|---|---|---|
+| `src/app/ui/components/meeting/hooks/useMeetingLiveSession.tsx` | modified — `can.shareScreen` UI gate (chair + `STARTED`) | §7 |
+| `src/app/ui/components/meeting/hooks/useMeetingLiveKitRoom.ts` | modified — `screenShareTrack`, `screenShareStatus`, `screenShareSupported`, `changeScreenShareStatus`, `TrackUnpublished` + `LocalTrackUnpublished` sync, `screenSharePendingRef`, stale-room cleanup, camera ↔ screen share mutual exclusion (`audio: false`) | §5.1, §5.3, §5.4 |
+| `src/app/ui/components/meeting/MeetingLiveBroadcast.tsx` | modified — `BroadcastVideoAttach` `fit` + absolute fill, `BroadcastLocalScreenPlaceholder`, featured screen share + opaque badge + viewer in-stage expand/collapse (single tree), `BroadcastStatusSwitch` disabled unsupported state, chair switch | §6.1, §6.2, §6.3, §6.4 |
+| `src/resources/translations/ar.ts`, `src/resources/translations/en.ts` | modified — 10 mirrored `broadcast.screenShare*` keys | §9 |
+
+Full inventory (incl. governance mirrors): `organization-host-routing.md` §10v.
+
 ## 13) Verification
 
 - `yarn type-check` in `website/` and in `backend/` (the only checks that exist for these paths).
@@ -417,6 +452,7 @@ Full inventory for that change set (session actions, chair page, drawer pulse, h
 - Kill the LiveKit connection: stage shows the failure card, not a spinner. Reject the token (leave `STARTED`): same card.
 - Break the socket handshake instead: `MeetingLinkingScreen` FAILED shows the shared error card with the linking copy.
 - Hand control (member browser): absent for the chair; raising flips the label to the cancel copy, shows the hand-with-slash icon, puts a hand badge on that member's tile in every browser, and pulses the chair's `talkQueue` drawer tile. Narrow the window under `SW.max_sm`: the label is replaced by the ahead-count. Granting the floor from the chair page swaps the badge for the mic disc plus the accent rail and moves the tile first in the grid.
+- Screen share (chair + viewer, two browsers): button visible to chair only; starting screen share turns chair camera off automatically, shows `BroadcastLocalScreenPlaceholder` to chair, and renders `objectFit: "contain"` screen video with opaque badge to viewer; cancelling browser picker leaves chair camera untouched; clicking browser native "Stop sharing" resets button and exits viewer expanded view; turning chair camera on while sharing stops screen share automatically; viewer Expand fills the stage without dropping remote audio or remounting video, and Minimize restores the roster; unsupported browser shows disabled switch with hint to chair while viewers can still watch and expand.
 
 ## 14) Related
 

@@ -251,7 +251,7 @@ Field rules (requester-local helpers):
 |---|---|
 | `name` | `joi.string().trim().min(2)` — keep internal spaces |
 | `email` | optional; trim + lowercase + email; `""` / null → null; machine whitespace cleanup allowed |
-| `mobile` | optional `isMobile`; `""` / null → null; machine whitespace cleanup allowed |
+| `mobile` | optional `isInternationalMobile` (`/^[1-9][0-9]{7,14}$/`, international digits without `+` or `00`; error code `mobile.international` in `ar`/`en` `general.ts`; leaves `isMobile` untouched for Customer auth/profile); `""` / null → null; machine whitespace cleanup allowed |
 | `avatar_file` | optional string filename; `""` / null → null on persist |
 
 ### 9.3 Requester subs
@@ -292,6 +292,7 @@ Messages (`backend/src/resources/trans/{ar,en}/messages.ts`):
 | Other-org member | `NOT_PERMIT` |
 | Delete while on roster | `CANNOT_DELETE_MEMBER_IN_MEETING_ROSTER` |
 | Delete while chairperson | `CANNOT_DELETE_MEMBER_IS_CHAIRPERSON` |
+| Invalid member mobile (non-international, `+`, `00`, leading `0`, or outside 8–15 digits) | field error `mobile.international` via `throwIfNotValid` |
 | Validation errors | field / firewall errors via `throwIfNotValid` |
 
 Verify: `yarn type-check` in `backend/`.
@@ -304,7 +305,8 @@ Verify: `yarn type-check` in `backend/`.
 | `backend/src/app/orm/models/MeetingParticipant.ts` | ORM roster inverse (GQL nest deferred) | §3.4; delete guard §9.1 |
 | `backend/src/app/orm/models/Organization.ts` | `hasMany Member` + mixins | §3.4 |
 | `backend/src/app/orm/models/Customer.ts` | `Ability.MEMBER` + `can("MEMBER")` | §9.1 |
-| `backend/src/app/validation/joi_rules.ts` | `isCustomerOwnedMember` | §9.2 |
+| `backend/src/app/validation/joi_rules.ts` | `isCustomerOwnedMember`, `isInternationalMobile` | §9.2 |
+| `backend/src/resources/trans/ar/general.ts` / `en/general.ts` | `joi["mobile.international"]` | §9.2 |
 | `backend/src/app/orchestrator/requesters/MemberRequester.ts` | write requester | §9.3 |
 | `backend/requesters.website.ts` | website map | §9.4 |
 | `backend/src/resources/trans/ar/messages.ts` / `en/messages.ts` | delete + success keys | §9.4 |

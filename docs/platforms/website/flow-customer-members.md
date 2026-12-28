@@ -9,7 +9,7 @@ Authenticated customer org-member directory and create/edit/delete form on `CUST
 - Member directory for the authenticated customer's organization (GQL list + server search + ResultLane load-more).
 - Route-query persistence under history key `members` (`useWithHistoryState`); Enter-to-commit search.
 - Multi-path form route `CustomerMemberForm` (`create` / `update`) with `MemberRequester` subs `read` | `create` | `update` | `delete`.
-- Fields: name (required), email / mobile (optional, with meeting-link subtitles), avatar (`avatar_file` via immediate multipart upload).
+- Fields: name (required), email / mobile (optional, with meeting-link subtitles; mobile accepts international digits without `+` or `00` with `mobilePlaceholder`), avatar (`avatar_file` via immediate multipart upload).
 - List Add → create form; card Edit → update form; form Save / Delete; `SectionHeading` optional back icon → `nav.back()`.
 - Automatic success toasts (W11); no manual `showToast(mainMessage)`.
 
@@ -94,7 +94,7 @@ Governance: `.cursor/rules/website-multi-path-form-routes.mdc`, `.cursor/rules/w
 - Create slot: `formType === "create"` → stable `formIdentify` + `removeOnExit: false`.
 - Do **not** expect `member` id in requester `read` values — keep from `initProps`.
 - Fields column `maxW={32}`: `FormAvatarField` + `FormTextField` name / email / mobile.
-- Email / mobile `subTitle`: meeting-link purpose copy (i18n). No placeholders unless product asks.
+- Email / mobile `subTitle`: meeting-link purpose copy (i18n). Mobile sets `placeholder={t("mobilePlaceholder")}` to show international format without `+` or `00`; other fields keep no placeholders unless product asks.
 - Avatar preview after `read`: form value `avatar_file` resolved via `mediaImageUri` (no separate `currentAvatarUrl` required).
 
 ### 5.2 Avatar upload
@@ -115,7 +115,7 @@ Governance: `.cursor/rules/website-multi-path-form-routes.mdc`, `.cursor/rules/w
 | Key path | Purpose |
 |---|---|
 | `ui.pages.customer.members.*` | Directory title, search, empty, Add, Edit, load-more |
-| `ui.pages.customer.memberForm.*` | create/edit titles, subtitle, avatar labels, field labels, email/mobile subtitles, create/update/delete + confirm |
+| `ui.pages.customer.memberForm.*` | create/edit titles, subtitle, avatar labels, field labels, email/mobile subtitles, `mobilePlaceholder`, create/update/delete + confirm |
 | `ui.components.mainHeader.back` | SectionHeading back aria/title on form |
 | `ui.pages.uiMockup.formAvatarReview.*` / `sections.formAvatar` | UiMockup avatar preview |
 | `ui.pages.uiMockup.sectionHeadingReview.withBack` | UiMockup back-icon preview |
@@ -182,6 +182,18 @@ ar/en mirrors required.
 | `.cursor/rules/website-form-avatar-field.mdc` | avatar field |
 | `.cursor/rules/website-form-text-field-direction.mdc` | input direction |
 | `.cursor/skills/website-customer-member-form/SKILL.md` | repeatable form workflow |
+
+### International mobile follow-up
+
+| Repo | Path | Status | Doc |
+|---|---|---|---|
+| `backend/` | `src/app/validation/joi_rules.ts` | added `isInternationalMobile` (`/^[1-9][0-9]{7,14}$/`, `mobile.international`; `isMobile` unchanged) | `member-domain.md` §9.2 |
+| `backend/` | `src/app/orchestrator/requesters/MemberRequester.ts` | `optionalMemberMobile` uses `isInternationalMobile` | `member-domain.md` §9.2 |
+| `backend/` | `src/resources/trans/ar/general.ts`, `en/general.ts` | `joi["mobile.international"]` | `member-domain.md` §9.2, §9.5 |
+| `website/` | `src/app/ui/components/customer/members/CustomerMemberFormScreen.tsx` | `placeholder={t("mobilePlaceholder")}` on `mobile` field | this §5.1 |
+| `website/` | `src/resources/translations/ar.ts`, `en.ts` | `memberForm.mobilePlaceholder` | this §7 |
+| `website/` | `lib/tsconfig.tsbuildinfo` | generated `tsc` cache | **excluded** |
+| root | `docs/platforms/backend/contracts/member-domain.md`, `docs/platforms/backend/patterns/models-owners-abilities-security.md`, `docs/platforms/website/flow-customer-members.md`, `.agents/skills/website-customer-member-form/SKILL.md`, `.cursor/skills/website-customer-member-form/SKILL.md` | docs + skill sync | — |
 
 ## 10) Related
 

@@ -276,6 +276,7 @@ Computed only when linking is READY. Inputs include live `status`, `meType`, `me
 | `left` | any `meType`, status `WAITING_TO_START` or `STARTED`, has `attendedAt`, no `leftAt` |
 | `enterLive` | has `attendedAt` and no `leftAt` (any type) — **navigation gate only** (no `actions.enterLive` write); also gates LiveKit token fetch (`useMeetingLiveKitToken`) |
 | `muteAllMedia` | chairperson and `status === "STARTED"` — **UI gate only** for the broadcast mute-all controls (no `actions` entry; the command rides the LiveKit data channel, `flow-meeting-broadcast.md` §7) |
+| `shareScreen` | chairperson and `status === "STARTED"` — **UI gate only** for the chair broadcast screen-share switch (no `actions` entry; video-only LiveKit `Track.Source.ScreenShare`, `flow-meeting-broadcast.md` §5–§7) |
 | `setAgendaItemStatus` | chairperson and status `WAITING_TO_START` or `STARTED` — live-map agenda line `status` only (no SQL sync) |
 | `raiseHand` | **non-chair** (`MEMBER` \| `VIEWER`), `enterLive`, meeting live, `talkTurn == null`, has `meId`, and `meId !== currentTalkMemberId` |
 | `lowerHand` | non-chair, `enterLive`, meeting live, `talkTurn != null` |
@@ -498,7 +499,7 @@ Same scroll contract as Init: root `Col` owns `customScroll`; `ai_c` not Flex `c
 | `STARTED` and `page === "live"` | `MeetingLiveBroadcast` only — real LiveKit A/V stage |
 | `STARTED` and `page !== "live"` | `MeetingLiveBroadcast` stays mounted underneath; current page in `MeetingPageOverlay` |
 
-**Broadcast body (LiveKit).** `MeetingLiveBroadcast` owns the media surface through `useMeetingLiveKitRoom` (token → `Room.connect` → peers → publish/playback toggles → cooperative mute-all). Because `Meeting.tsx` keeps it mounted for the whole `STARTED` span, the room survives in-shell page switches; leaving `STARTED` or unmounting disconnects it. Stage states are exclusive (media stack / `Loadable` / `LaneFailed`). Featured chair + remote grid share **one** scroll owner; camera / mic / sound (+ hand / mute-all) float over the stage in a compact elevated cluster. Full contract, ceilings, and failure modes: `flow-meeting-broadcast.md`.
+**Broadcast body (LiveKit).** `MeetingLiveBroadcast` owns the media surface through `useMeetingLiveKitRoom` (token → `Room.connect` → peers → camera/mic/screen-share publish + playback toggles → cooperative mute-all). Because `Meeting.tsx` keeps it mounted for the whole `STARTED` span, the room survives in-shell page switches; leaving `STARTED` or unmounting disconnects it. Stage states are exclusive (media stack / `Loadable` / `LaneFailed`). Featured chair + remote grid share **one** scroll owner; chair-only video-only screen share (`can.shareScreen`) occupies the featured chair slot (clean self-placeholder for the chair; `objectFit: "contain"` video + opaque badge + in-stage Expand/Minimize for viewers without unmounting the video element); camera / mic / sound (+ chair screen share / hand / mute-all) float over the stage in a compact elevated cluster. Full contract, ceilings, and failure modes: `flow-meeting-broadcast.md`.
 
 **`MeetingPageOverlay` contract (observed):**
 
@@ -711,7 +712,7 @@ What the website side depends on:
 8. **Server participant-type gate is lifecycle-only.** Chair `meeting.live.start` / `complete` are enforced on the server (`NOT_CHAIR` + bound-set omit). Ordinary `meeting.live.update` CRDT writes still accept any authenticated roster member while status is live (`../backend/contracts/meeting-realtime-socket.md` §4). Website `can.*` remain client gates for attend-window, agenda status, talk queue, and decisions; those product invariants are **not** fully socket-enforced yet.
 9. **The meeting shell picks its READY tree in JavaScript**, so SSR always emits the mobile tree and a desktop client swaps after hydration. While linking is not READY, only the gate screen renders (no drawer SSR flicker for that path). `drawerOpen` is one state shared by both breakpoints and is re-seeded on every breakpoint crossing, so a manually collapsed desktop drawer reopens after a resize across `SW.min_lg`.
 10. **Non-transport `connect_error` maps to session code `"NOT_VALID"`** for UI purposes; the linking FAILED copy stays the generic `failedMessage` (no distinct credential string on screen yet).
-11. **Broadcast mute-all is cooperative, not enforced.** The chair button is gated by `can.muteAllMedia`, but the receiving hook applies any well-formed data-channel command from any peer, and a muted peer can re-enable immediately. There is no `roomAdmin` server mute and no participant-type publish grant. Accepted for now; full ceiling list in `flow-meeting-broadcast.md` §10.
+11. **Broadcast mute-all and chair-only screen share are UI-gated, not server-enforced.** The chair controls are gated by `can.muteAllMedia` / `can.shareScreen`, but the receiving hook applies any well-formed mute-all command from any peer, a muted peer can re-enable immediately, and LiveKit default JWT grants do not restrict `canPublishSources` by `MeetingParticipant.type` (the UI renders only the chairperson's `screenShareTrack`, video-only with `audio: false`). There is no `roomAdmin` server mute and no participant-type publish grant. Accepted for now; full ceiling list in `flow-meeting-broadcast.md` §10.
 12. **A failed broadcast connection has no in-UI retry.** `Disconnected` or a rejected token renders the failure card and waits for a page reload; only network-level token failures retry quietly (`flow-meeting-broadcast.md` §10.3).
 13. **Attend-window clock refresh is best-effort.** The session-owned `setTimeout` / 30s ticks in `useMeetingAttendWindow` can be delayed or cleared by background-tab throttling, effect dependency changes, leaving the meeting route, or large forward clock jumps while a timeout is pending (§5.3).
 14. **`talkTurn` is allocated client-side, so a simultaneous raise can collide.** `nextTalkTurn` skips values already present in the **local** snapshot, but two clients raising within one CRDT round trip can still pick the same integer. The queue stays deterministic and identical on every client because both `useMeetingTalkQueue` and `findQueueHead` break ties on lexicographic `id`; the only visible effect is that the two colliding members share one arrival slot instead of a strict raise-time order. A server-allocated turn (or a CRDT counter) would be needed to remove the tie entirely.
@@ -751,7 +752,7 @@ Every path that implements this contract, with the section that describes it.
 | `src/app/ui/pages/Meeting.tsx` | page switch; while `STARTED` persistent `MeetingLiveBroadcast` + `MeetingPageOverlay` for non-`live` pages | §5, §5.5 |
 | `src/app/ui/components/meeting/MeetingPageOverlay.tsx` | frosted floating sheet for non-`live` while `STARTED` (`pageOverlayBackground` + blur 4px; column width; `ph=page.padY`; floating close) | §5.5 |
 | `src/app/ui/components/meeting/pages/MeetingLivePage.tsx` | `"live"` waiting + chair start; bounce to `"init"` when `!can.enterLive`; `pv` only; `bg="@transparent"` | §5.5, §8 |
-| `src/app/ui/components/meeting/MeetingLiveBroadcast.tsx` | persistent `STARTED` broadcast — LiveKit stage (featured chair + remote grid, track attach, camera/mic/sound controls, chair mute-all on `can.muteAllMedia`; `pv` only) | §5.5; `flow-meeting-broadcast.md` §6 |
+| `src/app/ui/components/meeting/MeetingLiveBroadcast.tsx` | persistent `STARTED` broadcast — LiveKit stage (featured chair + remote grid, track attach, camera/mic/sound controls, chair screen share on `can.shareScreen` + viewer expand/collapse, chair mute-all on `can.muteAllMedia`; `pv` only) | §5.5; `flow-meeting-broadcast.md` §6 |
 | `src/app/ui/components/meeting/pages/MeetingInitPage.tsx` | `"init"` lobby; colocated `InitAttendSection` + `InitEndMeetingSection` (confirm → `actions.endMeeting`); meta via `MeetingMetaChip`; `pv` only; `bg="@transparent"` | §5.5 |
 | `src/app/ui/components/meeting/pages/MeetingPageStub.tsx` | shared title-only placeholder chrome for remaining stub drawer pages; `pv` only; `bg="@transparent"` | §5.5, §8 |
 | `src/app/ui/components/meeting/MeetingPrimaryButton.tsx` | org primary CTA (`label` / `ariaLabel` / `onClick`); used by Init attend + Init end + Live start | §5.5 |
@@ -1480,6 +1481,35 @@ Paint-only pair remap in `useOrganization`. Organization settings wrap the two c
 | `.cursor/skills/website-form-field-group/SKILL.md` | **added** | skill |
 | `website` (gitlink) | dirty nested repo | see website table |
 
+## 10v) Change set inventory (chair-only meeting screen sharing)
+
+Chair-only, video-only LiveKit screen sharing in the featured broadcast slot with camera ↔ screen share mutual exclusion, chair self-placeholder, viewer in-stage expand/collapse preserving W60 single-tree mount, disabled unsupported-browser state, and mirrored `ar`/`en` copy. Backend and Yjs live map untouched.
+
+### `website/` (nested repo)
+
+| Path | State | Documented in |
+|---|---|---|
+| `src/app/ui/components/meeting/hooks/useMeetingLiveSession.tsx` | `can.shareScreen` UI gate (chair + `STARTED`) | §5.3; `flow-meeting-broadcast.md` §7 |
+| `src/app/ui/components/meeting/hooks/useMeetingLiveKitRoom.ts` | `screenShareTrack`, `screenShareStatus`, `screenShareSupported`, `changeScreenShareStatus`, `TrackUnpublished` / `LocalTrackUnpublished` sync, `screenSharePendingRef`, stale-room cleanup, mutual exclusion (`audio: false`) | `flow-meeting-broadcast.md` §5 |
+| `src/app/ui/components/meeting/MeetingLiveBroadcast.tsx` | `BroadcastVideoAttach` `fit` + absolute fill, `BroadcastLocalScreenPlaceholder`, featured screen share + opaque badge + viewer expand/collapse, `BroadcastStatusSwitch` disabled unsupported state, chair switch | §5.5; `flow-meeting-broadcast.md` §6 |
+| `src/resources/translations/ar.ts` | 10 `broadcast.screenShare*` keys | `flow-meeting-broadcast.md` §9 |
+| `src/resources/translations/en.ts` | mirrored 10 `broadcast.screenShare*` keys | `flow-meeting-broadcast.md` §9 |
+| `lib/tsconfig.tsbuildinfo` | generated `tsc` cache | **excluded** |
+
+### Workspace root (`docs/` / `.agents/` / `.cursor/`)
+
+| Path | State | Documented in |
+|---|---|---|
+| `docs/platforms/website/flow-meeting-broadcast.md` | §1, §5, §6, §7, §9, §10, §11, §12, §13 | broadcast flow |
+| `docs/platforms/website/organization-host-routing.md` | this §10v + §5.3 + §8.11 + §10 | — |
+| `.agents/rules/website-meeting-livekit-broadcast.md` | screen-share invariants | governance |
+| `.cursor/rules/website-meeting-livekit-broadcast.mdc` | mirrored screen-share invariants | governance |
+| `.agents/rules/website-meeting-live-session.md` | `can.shareScreen` gate-only | governance |
+| `.cursor/rules/website-meeting-live-session.mdc` | mirrored `can.shareScreen` gate-only | governance |
+| `.agents/skills/website-meeting-broadcast/SKILL.md` | screen-share guidance | skill |
+| `.cursor/skills/website-meeting-broadcast/SKILL.md` | mirrored screen-share guidance | skill |
+| `website` (gitlink) | dirty nested repo | see website table |
+
 ## 11) Verification
 
 - `yarn type-check` in `website/` and in `backend/`.
@@ -1531,4 +1561,4 @@ Paint-only pair remap in `useOrganization`. Organization settings wrap the two c
 - `.cursor/rules/website-form-field-group.mdc`
 - `.cursor/skills/website-form-field-group/SKILL.md`
 
-Change-set inventories: §10a–§10u (latest brand-pair remap + identity-colors group = §10u; §10t superseded; viewport shell + floating broadcast chrome = §10q; decisions + voting = §10p; live map + durable enums = §10n → `meeting-live-state.md` §9; LiveKit broadcast = §10m).
+Change-set inventories: §10a–§10v (latest chair-only screen sharing = §10v; brand-pair remap + identity-colors group = §10u; §10t superseded; viewport shell + floating broadcast chrome = §10q; decisions + voting = §10p; live map + durable enums = §10n → `meeting-live-state.md` §9; LiveKit broadcast = §10m).

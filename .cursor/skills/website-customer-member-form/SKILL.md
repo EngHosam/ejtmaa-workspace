@@ -24,7 +24,7 @@ description: >-
    - `formType = id ? "update" : "create"` from `useCurrentParams` (no parallel `isUpdate` flag)
    - create: `formType === "create"` → stable `formIdentify` + `removeOnExit: false`; update: `values: { member: id }`, `didEntered` → `send({ sub: "read" })`, `Loadable` while read in flight
    - Header row: `SectionHeading` with `onBack`/`backLabel` + primary save (+ neutral delete on update). Actions are **not** full-width under the fields.
-   - Fields: `FormAvatarField` + name / email / mobile. Email/mobile may use meeting-link `subTitle`. No placeholders unless product asks.
+   - Fields: `FormAvatarField` + name / email / mobile. Email/mobile may use meeting-link `subTitle`; `mobile` sets `placeholder={t("mobilePlaceholder")}` (international format without `+` or `00`, matching backend `isInternationalMobile` on `MemberRequester`). Other fields keep no placeholders unless product asks.
    - Submit/delete: `submittingRef`; create success → `d.reset()` when `formType === "create"`, then `nav.back()`; delete → `await confirm(…, "danger")` then `sub: "delete"` — `.cursor/skills/website-confirm-modal/SKILL.md`
    - Loading: map `saving` / `deleting` from `currentSub` while `SENDING` — spinner only on the active button (`flow-form-foundation.md` §3.10)
    - no manual success toast — `.cursor/rules/website-form-success-toast-automatic.mdc`
