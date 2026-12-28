@@ -324,7 +324,7 @@ When a shared collection is ordered in more than one place (the list the user re
 
 An internally allocated ordering value is **not** display copy. Turn numbers, sequence ids, and sort keys grow monotonically, skip values, and carry no meaning to the user — render the position (`index + 1`) instead. The same applies to any "your place" indicator: show what the user is waiting on (how many are ahead, including whoever is currently being served), not the raw key.
 
-Shipped reference: `useMeetingTalkQueue` / `findQueueHead` (`talkTurn` ascending, lexicographic `id` tie-break), `place` renumbering on the chair page, `talkQueueAhead` on the broadcast hand control.
+Shipped reference: `useMeetingTalkQueue` / `findQueueHead` (`talkTurn` ascending, lexicographic `id` tie-break), `place` renumbering on the manager `talkQueue` page, `talkQueueAhead` on the broadcast hand control.
 
 See `docs/platforms/website/organization-host-routing.md` §5.3, §5.5 and `.cursor/rules/meeting-talk-queue.mdc`.
 

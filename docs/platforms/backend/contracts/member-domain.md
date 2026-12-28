@@ -11,7 +11,7 @@ Current Ejtmaa member surface:
 Also shipped:
 
 - demo members via `SeedPatch.update("test_seed")` → `seedDemoMembers` (mechanism only; payload in code),
-- optional server-side list filter `_MemberFilter.search` on root `members` (name / email / mobile `iLike`),
+- optional server-side list filter `_MemberFilter.search` on root `members` (name / email / mobile / membership_number / id_number `iLike`),
 - website authenticated members directory UI (list + search + load-more) — see `docs/platforms/website/flow-customer-members.md`,
 - website Member write path via `MemberRequester` (`read` | `create` | `update` | `delete`) + `Customer.Ability.MEMBER` — see §10.
 
@@ -61,6 +61,8 @@ Persistence names:
 | `name` | STRING(191) | no | |
 | `email` | STRING(191) | yes | email + lowercase validators when set |
 | `mobile` | STRING(191) | yes | |
+| `membership_number` | STRING(191) | yes | optional; case-insensitive unique per organization when non-null |
+| `id_number` | STRING(191) | yes | optional; case-insensitive unique per organization when non-null |
 | `avatar_file` | STRING(191) | yes | |
 | `access_token` | UUID | no | default `UUIDV4`; unique index |
 | `avatar_url` | VIRTUAL | — | `getImagePath(avatar_file)` |
@@ -69,6 +71,8 @@ Persistence names:
 
 - `members_organization_id` — list by org
 - `members_unique_access_token` — UNIQUE(`access_token`)
+- `members_unique_organization_membership_number` — UNIQUE(`organization_id`, `lower(cast(membership_number as text))`) (PostgreSQL allows multiple `NULL`s)
+- `members_unique_organization_id_number` — UNIQUE(`organization_id`, `lower(cast(id_number as text))`) (PostgreSQL allows multiple `NULL`s)
 
 ### 3.4 Relations
 
@@ -96,7 +100,7 @@ Implements `_Timestamps & _Pagination`.
 
 Fields:
 
-- info: `id`, `name`, `email`, `mobile`, `avatar_file`, `avatar_url`, `access_token`
+- info: `id`, `name`, `email`, `mobile`, `membership_number`, `id_number`, `avatar_file`, `avatar_url`, `access_token`
 - timestamps: `created_at`, `updated_at`
 - relations: `organization: _Organization` (`belongsTo`, expected count 1 — cardinality-safe)
 - pagination: `total_count`
@@ -115,7 +119,7 @@ input _MemberFilter {
 ```
 
 - Optional. Omitted / null / whitespace-only → no text predicate (org-scoped list only).
-- Non-empty after trim → case-insensitive substring match (`Op.iLike` with `%…%`) on **`name` OR `email` OR `mobile`**.
+- Non-empty after trim → case-insensitive substring match (`Op.iLike` with `%…%`) on **`name` OR `email` OR `mobile` OR `membership_number` OR `id_number`**.
 
 ### Root queries
 
@@ -144,7 +148,7 @@ File: `backend/src/app/gql/bridges/customer/MemberBridge.ts`
 - Does **not** override `getRootOrmParent` (org-owned base)
 - **Does** override `getOrmFindOptions` for root `prepareType === "many"`:
   - Always applies `withListable()` + `withReplacements()` + `order: [["updated_at", "desc"]]`
-  - When `filter.search` trims non-empty, adds `where: { [Op.and]: [{ [Op.or]: [name|email|mobile iLike] }] }`
+  - When `filter.search` trims non-empty, adds `where: { [Op.and]: [{ [Op.or]: [name|email|mobile|membership_number|id_number iLike] }] }`
   - Nested / one prepares fall through to `super.getOrmFindOptions`
 
 Shared base: `backend/src/app/gql/bridges/customer/CustomerOrganizationOwnedBridgeBase.ts` — see `message-template-domain.md` §4.  
@@ -252,6 +256,8 @@ Field rules (requester-local helpers):
 | `name` | `joi.string().trim().min(2)` — keep internal spaces |
 | `email` | optional; trim + lowercase + email; `""` / null → null; machine whitespace cleanup allowed |
 | `mobile` | optional `isInternationalMobile` (`/^[1-9][0-9]{7,14}$/`, international digits without `+` or `00`; error code `mobile.international` in `ar`/`en` `general.ts`; leaves `isMobile` untouched for Customer auth/profile); `""` / null → null; machine whitespace cleanup allowed |
+| `membership_number` | optional trimmed string (`max(64)`, preserves internal characters); omitted stays `undefined` on update; `""` / null → null; case-insensitive per-organization uniqueness check (excluding self on update) → `membership_number.registered` |
+| `id_number` | optional trimmed string (`max(64)`, preserves internal characters); omitted stays `undefined` on update; `""` / null → null; case-insensitive per-organization uniqueness check (excluding self on update) → `id_number.registered` |
 | `avatar_file` | optional string filename; `""` / null → null on persist |
 
 ### 9.3 Requester subs
@@ -262,9 +268,9 @@ File: `backend/src/app/orchestrator/requesters/MemberRequester.ts` (`@requester(
 
 | Sub | Behavior |
 |---|---|
-| `read` | Validate facts + owned member → `can MEMBER read` → values `{ name, email, mobile, avatar_file }` (**do not** echo `member` id — keep from form `initProps`) |
+| `read` | Validate facts + owned member → `can MEMBER read` → values `{ name, email, mobile, membership_number, id_number, avatar_file }` (**do not** echo `member` id — keep from form `initProps`) |
 | `create` | Validate fields → `can MEMBER create` → `organization.createMember(...)` → `SUCCESS_CREATE` |
-| `update` | Owned member + fields; apply `email` / `mobile` / `avatar_file` only when `!== undefined` (omit must not wipe) → `can MEMBER update` → `member.update` → `SUCCESS_UPDATE` |
+| `update` | Owned member + fields; apply `email` / `mobile` / `membership_number` / `id_number` / `avatar_file` only when `!== undefined` (omit must not wipe) → `can MEMBER update` → `member.update` → `SUCCESS_UPDATE` |
 | `delete` | Owned member → `can MEMBER delete` (roster/chairperson block) → `member.destroy({ force: true })` (hard delete) → `SUCCESS_DELETE` |
 
 `outPropsType`: `Modify` only for `member → MemberModel` on read/update/delete; create = `CreateProps & { customer }`.
@@ -293,6 +299,8 @@ Messages (`backend/src/resources/trans/{ar,en}/messages.ts`):
 | Delete while on roster | `CANNOT_DELETE_MEMBER_IN_MEETING_ROSTER` |
 | Delete while chairperson | `CANNOT_DELETE_MEMBER_IS_CHAIRPERSON` |
 | Invalid member mobile (non-international, `+`, `00`, leading `0`, or outside 8–15 digits) | field error `mobile.international` via `throwIfNotValid` |
+| Duplicate `membership_number` within organization (case-insensitive, excluding self on update) | field error `membership_number.registered` via `throwIfNotValid` |
+| Duplicate `id_number` within organization (case-insensitive, excluding self on update) | field error `id_number.registered` via `throwIfNotValid` |
 | Validation errors | field / firewall errors via `throwIfNotValid` |
 
 Verify: `yarn type-check` in `backend/`.
@@ -306,7 +314,7 @@ Verify: `yarn type-check` in `backend/`.
 | `backend/src/app/orm/models/Organization.ts` | `hasMany Member` + mixins | §3.4 |
 | `backend/src/app/orm/models/Customer.ts` | `Ability.MEMBER` + `can("MEMBER")` | §9.1 |
 | `backend/src/app/validation/joi_rules.ts` | `isCustomerOwnedMember`, `isInternationalMobile` | §9.2 |
-| `backend/src/resources/trans/ar/general.ts` / `en/general.ts` | `joi["mobile.international"]` | §9.2 |
+| `backend/src/resources/trans/ar/general.ts` / `en/general.ts` | `joi["mobile.international"]`, `joi["membership_number.registered"]`, `joi["id_number.registered"]` | §9.2, §9.5 |
 | `backend/src/app/orchestrator/requesters/MemberRequester.ts` | write requester | §9.3 |
 | `backend/requesters.website.ts` | website map | §9.4 |
 | `backend/src/resources/trans/ar/messages.ts` / `en/messages.ts` | delete + success keys | §9.4 |

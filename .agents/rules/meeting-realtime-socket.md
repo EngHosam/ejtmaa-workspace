@@ -39,20 +39,20 @@ Dotted names under `/meeting`. Shipped set:
 |---|---|---|
 | `meeting.live.sync` | both | in `{ stateVector? }`, out `{ update, stateVector }` |
 | `meeting.live.update` | both | `{ update }` |
-| `meeting.live.start` | in | none (chair lifecycle SQL `STARTED`) |
-| `meeting.live.complete` | in | none (chair durable reflect) |
+| `meeting.live.start` | in | none (manager lifecycle SQL `STARTED`) |
+| `meeting.live.complete` | in | none (manager durable reflect) |
 | `meeting.live.error` | out | `{ code: "NOT_VALID" \| "MEETING_NOT_LIVE" \| "NOT_CHAIR" }` |
 
-A new meeting event is added in three places at once: `io.ts` (`controllers` + `/meeting` `routes`), the `MEETING_BOUND_EVENTS` composition in `MeetingIOControllerBase`, and the instance hook (listeners and/or emit helpers). Do **not** add outbound `meeting.live.completed`.
+A new meeting event is added in three places at once: `io.ts` (`controllers` + `/meeting` `routes`), `MEETING_BOUND_EVENTS` in `MeetingIOControllerBase`, and the instance hook (listeners and/or emit helpers). Do **not** add outbound `meeting.live.completed`.
 
-`MEETING_CHAIR_ONLY_EVENTS` is the source list for start/complete; `MEETING_BOUND_EVENTS` spreads it — no duplicated string literals. Non-chair sockets omit chair-only events from the bound set.
+All five events in `MEETING_BOUND_EVENTS` stay bound for every authenticated roster socket so a participant delegated mid-session via `managerMemberId` can invoke `start` / `complete` without reconnecting.
 
 ## Backend contract
 
-1. The bound-event set lives in `MeetingIOControllerBase`; every handler returns `this.meetingBoundEvents()` because the handler-array return is absolute. Chair detection uses `currentParticipant(this.socket)` — never raw `socket.data`.
-2. Rejections go through `rejectLive(code)` — emit `meeting.live.error` and return the role-appropriate set. A refused write must never leave the socket inert.
+1. The bound-event set and `isLiveManager(fields, participant)` live in `MeetingIOControllerBase`; every handler returns `this.meetingBoundEvents()` because the handler-array return is absolute. Role/participant reads use `currentParticipant(this.socket)` — never raw `socket.data`.
+2. Rejections go through `rejectLive(code)` — emit `meeting.live.error` and return `this.meetingBoundEvents()`. A refused write must never leave the socket inert.
 3. Room join happens in the connection controller only.
-4. CRDT writes are gated on `MEETING_LIVE_STATUSES`; `getOrCreate` refuses non-live → map to `rejectLive("MEETING_NOT_LIVE")`. Lifecycle start/complete are chair-gated (`NOT_CHAIR`).
+4. CRDT writes are gated on `MEETING_LIVE_STATUSES`; `getOrCreate` refuses non-live → map to `rejectLive("MEETING_NOT_LIVE")`. Lifecycle start/complete reload `meeting`, check status, and verify `isLiveManager` (`CHAIRPERSON` or active non-left `managerMemberId` in the live doc; `NOT_CHAIR` otherwise). Trust ceiling: `meeting.live.update` does not restrict CRDT keys by participant type.
 5. Controllers read context via `currentOrganization` / `currentMeeting` / `currentMember` / `currentParticipant`.
 6. `meeting.live.*` is a namespace session protocol — never mirrored into frontend event registries.
 7. `meeting.live.update` must not write SQL. Start/complete own the B25 lifecycle SQL path; complete delegates to `completeMeetingLiveToSql`. No server Yjs rebroadcast on start/complete.
@@ -93,5 +93,4 @@ Handshake auth failures are **`connect_error`**, never `meeting.live.error`. Lin
 - Stopping Socket.IO reconnection on transport-only `connect_error` (`TransportError`).
 - Leaving auth handshake `connect_error` without setting session `error` (UI would stick on PENDING).
 - Encoding product linking / can / actions math inside `useMeetingLive` — that belongs in `useMeetingLiveSession`.
-- Duplicating start/complete event name strings in both bound and chair-only lists — compose one from the other.
 - Inventing outbound `meeting.live.completed`.

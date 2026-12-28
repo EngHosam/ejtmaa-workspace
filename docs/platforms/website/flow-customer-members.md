@@ -9,7 +9,7 @@ Authenticated customer org-member directory and create/edit/delete form on `CUST
 - Member directory for the authenticated customer's organization (GQL list + server search + ResultLane load-more).
 - Route-query persistence under history key `members` (`useWithHistoryState`); Enter-to-commit search.
 - Multi-path form route `CustomerMemberForm` (`create` / `update`) with `MemberRequester` subs `read` | `create` | `update` | `delete`.
-- Fields: name (required), email / mobile (optional, with meeting-link subtitles; mobile accepts international digits without `+` or `00` with `mobilePlaceholder`), avatar (`avatar_file` via immediate multipart upload).
+- Fields: name (required), email / mobile (optional, with meeting-link subtitles; mobile accepts international digits without `+` or `00` with `mobilePlaceholder`), membership number / ID number (optional flexible short text, case-insensitive unique per organization), avatar (`avatar_file` via immediate multipart upload).
 - List Add → create form; card Edit → update form; form Save / Delete; `SectionHeading` optional back icon → `nav.back()`.
 - Automatic success toasts (W11); no manual `showToast(mainMessage)`.
 
@@ -56,6 +56,8 @@ query CustomerMembers($filter: _MemberFilter) {
         name
         email
         mobile
+        membership_number
+        id_number
         avatar_url
         total_count
     }
@@ -70,7 +72,7 @@ History search: `.cursor/rules/website-customer-list-history-search.mdc`. Backen
 
 1. Row `jc_sb`: `SectionHeading` + primary `FormActionButton` Add → `nav.push(buildCustomerMemberFormHref("create"))`.
 2. `SearchField` (draft + Enter commit).
-3. `ResultLane` → `CustomerMemberCard` (`onEdit` → `buildCustomerMemberFormHref("update", member.id)`).
+3. `ResultLane` → `CustomerMemberCard` (`onEdit` → `buildCustomerMemberFormHref("update", member.id)`). `CustomerMemberCard` displays optional `membership_number` and `id_number` metadata alongside email/mobile using caller-passed labels (`membershipNumberLabel`, `idNumberLabel` — W42). `modals/entity-picker/configs/members.tsx` (`EntityPickerMembers`) selects the same two fields and forwards the same labels into `CustomerMemberCard`.
 
 Shared ResultLane chrome: §6 of the prior directory slice remains (`ResultLane`, `CardSkeleton` member-shaped, `SearchField`, `Wrong`). Skeleton rule: `.cursor/rules/website-result-lane-skeleton-shape.mdc`.
 
@@ -93,7 +95,7 @@ Governance: `.cursor/rules/website-multi-path-form-routes.mdc`, `.cursor/rules/w
 - Loading: `saving` / `deleting` from `currentSub` while `SENDING` — spinner only on the active button (`flow-form-foundation.md` §3.10).
 - Create slot: `formType === "create"` → stable `formIdentify` + `removeOnExit: false`.
 - Do **not** expect `member` id in requester `read` values — keep from `initProps`.
-- Fields column `maxW={32}`: `FormAvatarField` + `FormTextField` name / email / mobile.
+- Fields column `maxW={32}`: `FormAvatarField` + `FormTextField` name / email / mobile / `membership_number` / `id_number`.
 - Email / mobile `subTitle`: meeting-link purpose copy (i18n). Mobile sets `placeholder={t("mobilePlaceholder")}` to show international format without `+` or `00`; other fields keep no placeholders unless product asks.
 - Avatar preview after `read`: form value `avatar_file` resolved via `mediaImageUri` (no separate `currentAvatarUrl` required).
 
@@ -114,8 +116,8 @@ Governance: `.cursor/rules/website-multi-path-form-routes.mdc`, `.cursor/rules/w
 
 | Key path | Purpose |
 |---|---|
-| `ui.pages.customer.members.*` | Directory title, search, empty, Add, Edit, load-more |
-| `ui.pages.customer.memberForm.*` | create/edit titles, subtitle, avatar labels, field labels, email/mobile subtitles, `mobilePlaceholder`, create/update/delete + confirm |
+| `ui.pages.customer.members.*` | Directory title, search (name / email / mobile / membership number / ID number), card labels (`membershipNumberLabel`, `idNumberLabel`), empty, Add, Edit, load-more |
+| `ui.pages.customer.memberForm.*` | create/edit titles, subtitle, avatar labels, field labels (`name`, `email`, `mobile`, `membershipNumberLabel`, `idNumberLabel`), email/mobile subtitles, `mobilePlaceholder`, create/update/delete + confirm |
 | `ui.components.mainHeader.back` | SectionHeading back aria/title on form |
 | `ui.pages.uiMockup.formAvatarReview.*` / `sections.formAvatar` | UiMockup avatar preview |
 | `ui.pages.uiMockup.sectionHeadingReview.withBack` | UiMockup back-icon preview |
@@ -194,6 +196,28 @@ ar/en mirrors required.
 | `website/` | `src/resources/translations/ar.ts`, `en.ts` | `memberForm.mobilePlaceholder` | this §7 |
 | `website/` | `lib/tsconfig.tsbuildinfo` | generated `tsc` cache | **excluded** |
 | root | `docs/platforms/backend/contracts/member-domain.md`, `docs/platforms/backend/patterns/models-owners-abilities-security.md`, `docs/platforms/website/flow-customer-members.md`, `.agents/skills/website-customer-member-form/SKILL.md`, `.cursor/skills/website-customer-member-form/SKILL.md` | docs + skill sync | — |
+
+### Membership number & ID number + form placeholder contrast follow-up
+
+| Repo | Path | Status | Doc |
+|---|---|---|---|
+| `backend/` | `src/app/orm/models/Member.ts` | modified — nullable `membership_number` & `id_number` (`STRING(191)`) + case-insensitive per-org functional unique indexes | `member-domain.md` §3.2–§3.3 |
+| `backend/` | `src/app/orchestrator/requesters/MemberRequester.ts` | modified — `optionalUniqueMemberCode` (`undefined`-safe, `trim().max(64)`, case-insensitive per-org uniqueness excluding self); wired `read`/`create`/`update` | `member-domain.md` §9.2–§9.3 |
+| `backend/` | `src/app/gql/bridges/customer/MemberBridge.ts` | modified — `_MemberFilter.search` extended with `membership_number` and `id_number` `Op.iLike` | `member-domain.md` §4 |
+| `backend/` | `src/app/gql/definitions/customer.graphql` | modified — `membership_number`, `id_number` on `_Member` | `member-domain.md` §4 |
+| `backend/` | `src/app/gql/gql-types/customer.ts` | generated (`yarn generate-types`) | **excluded** (generated) |
+| `backend/` | `src/resources/trans/ar/general.ts`, `en/general.ts` | modified — `joi["membership_number.registered"]`, `joi["id_number.registered"]` | `member-domain.md` §9.2, §9.5 |
+| `website/` | `src/types/gql/definitions/customer.graphql` | mirrored SDL | `member-domain.md` §7 |
+| `website/` | `src/types/gql/gql-types/customer.ts` | mirrored generated types | **excluded** (generated) |
+| `website/` | `src/app/ui/components/customer/hooks/useCustomerMembers.ts` | modified — selects `membership_number`, `id_number` | this §3 |
+| `website/` | `src/app/ui/components/customer/members/CustomerMemberCard.tsx` | modified — displays optional `membership_number` / `id_number` with W42 caller labels | this §4 |
+| `website/` | `src/app/ui/components/customer/members/CustomerMembersScreen.tsx` | modified — passes `membershipNumberLabel`, `idNumberLabel` | this §4 |
+| `website/` | `src/app/ui/components/customer/members/CustomerMemberFormScreen.tsx` | modified — adds `membership_number`, `id_number` fields | this §5.1 |
+| `website/` | `src/app/ui/components/modals/entity-picker/configs/members.tsx` | modified — selects & renders `membership_number`, `id_number` on picker cards | this §4; `flow-form-foundation.md` §3.6 |
+| `website/` | `src/app/ui/components/form/FormTextField.tsx`, `FormColorField.tsx` | modified — `::placeholder` sets `WebkitTextFillColor: placeholderColor` + `opacity: 1` (prevents WebKit dark-fill inheritance) | `flow-form-foundation.md` §3.1, §3.4 |
+| `website/` | `src/resources/translations/ar.ts`, `en.ts` | modified — member card/form labels & search placeholder copy | this §7 |
+| `website/` | `lib/tsconfig.tsbuildinfo` | generated `tsc` cache | **excluded** |
+| root | `docs/platforms/backend/contracts/member-domain.md`, `docs/platforms/website/flow-customer-members.md`, `docs/platforms/website/flow-form-foundation.md`, `.agents/rules/website-form-text-field-direction.md`, `.cursor/rules/website-form-text-field-direction.mdc`, `.agents/skills/website-customer-member-form/SKILL.md`, `.cursor/skills/website-customer-member-form/SKILL.md` | docs + governance sync | — |
 
 ## 10) Related
 

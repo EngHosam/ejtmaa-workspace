@@ -1,9 +1,6 @@
 ---
 name: website-customer-member-form
-description: >-
-  Ships or extends the website CustomerMemberForm (multi-path create/update,
-  Forms.CUSTOMER_MEMBER, FormAvatarField, list Add/Edit wiring). Use when changing
-  member write UI, member form routes, or avatar upload on the customer portal.
+description: "Ships or extends the website CustomerMemberForm (multi-path create/update, Forms.CUSTOMER_MEMBER, FormAvatarField, list Add/Edit wiring). Use when changing member write UI, member form routes, or avatar upload on the customer portal."
 ---
 
 # Website customer member form
@@ -24,7 +21,7 @@ description: >-
    - `formType = id ? "update" : "create"` from `useCurrentParams` (no parallel `isUpdate` flag)
    - create: `formType === "create"` → stable `formIdentify` + `removeOnExit: false`; update: `values: { member: id }`, `didEntered` → `send({ sub: "read" })`, `Loadable` while read in flight
    - Header row: `SectionHeading` with `onBack`/`backLabel` + primary save (+ neutral delete on update). Actions are **not** full-width under the fields.
-   - Fields: `FormAvatarField` + name / email / mobile. Email/mobile may use meeting-link `subTitle`; `mobile` sets `placeholder={t("mobilePlaceholder")}` (international format without `+` or `00`, matching backend `isInternationalMobile` on `MemberRequester`). Other fields keep no placeholders unless product asks.
+   - Fields: `FormAvatarField` + name / email / mobile / `membership_number` / `id_number`. Email/mobile may use meeting-link `subTitle`; `mobile` sets `placeholder={t("mobilePlaceholder")}` (international format without `+` or `00`, matching backend `isInternationalMobile` on `MemberRequester`); `membership_number` and `id_number` are optional flexible short text (`trim().max(64)`, case-insensitive unique per organization, rendered on `CustomerMemberCard` and `entity-picker/configs/members.tsx` with W42 caller labels). Other fields keep no placeholders unless product asks.
    - Submit/delete: `submittingRef`; create success → `d.reset()` when `formType === "create"`, then `nav.back()`; delete → `await confirm(…, "danger")` then `sub: "delete"` — `.cursor/skills/website-confirm-modal/SKILL.md`
    - Loading: map `saving` / `deleting` from `currentSub` while `SENDING` — spinner only on the active button (`flow-form-foundation.md` §3.10)
    - no manual success toast — `.cursor/rules/website-form-success-toast-automatic.mdc`

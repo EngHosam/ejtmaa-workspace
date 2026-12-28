@@ -235,7 +235,7 @@ Hook `useCustomerMeetingDetails` — mount-private adapter `"customer-meeting-de
 
 Basics / participants / agenda / decisions write UI opens **registered meeting modals** whose bodies are private `useShallowForm` + `Form*` stacks (`MeetingBasicsModal` `read`→`update`, `MeetingParticipantAddModal` `addParticipant`, `MeetingSubjectModal` agenda/decision create|update). Each modal composes presentational `FormModal` chrome and opens via its own helper (`openMeetingBasics`, `openMeetingParticipantAdd`, `openMeetingSubject`) — never a shared `render` factory. Page-level form stays for approve/cancel/delete/remove only — never share it into modal bodies. Templates follow the same modal pattern: the section Edit action opens `MeetingTemplatesModal` (`read` → `updateTemplates`) whose body holds two `FormEntityPickerField`s on `messageTemplates` with the mirrored `types` family filter from `meetingNotifyTemplateMode.ts` and `clearLabel={tPicker("clear")}` (the field renders the clear action in `FormInputWrapper.actionArea`); `CustomerMeetingTemplateSlots` is display-only. Because `updateTemplates` carries the two template refs and nothing else, a template change never re-validates `datetime` (`meeting-domain.md` §9.3).
 
-**Decisions (prepare):** two sections — pre-start (`PRE_START`) and in-meeting (`DURING`). Each Add opens `createDecision` with that `phase` required in form values. While `canUpdate` (notify still `NOT_STARTED`), both phases share the same edit/delete chrome; update does not change `phase`. Approve readiness still counts **pre-start only** (≥1). Live-session writes are out of this flow.
+**Decisions (prepare):** two sections — pre-start (`PRE_START`) and in-meeting (`DURING`). Each Add opens `createDecision` with that `phase` required in form values. While `canUpdate` (notify still `NOT_STARTED`), both phases share the same edit/delete chrome; update does not change `phase`. Pre-start decisions are **optional** for meeting approval (if added, voting members must vote on them before check-in). Live-session writes are out of this flow.
 
 Template mode callout: `meetingNotifyTemplateMode.ts` (mirror of backend helper). Enforcement remains Ability/`approve`.
 
@@ -291,7 +291,7 @@ The 5-minute invite gap has **no** client constant: it appears only as copy (`no
 | always (both statuses) | edit line: `scheduleNoteEditUntilApproval` on `DRAFT`, `scheduleNoteEditClosed` otherwise | — |
 | `DRAFT` only | subscription line: `scheduleNoteSubscriptionRequired` when `me.currentSubscription` exists, else `scheduleNoteSubscriptionMissing` | — |
 
-**Readiness card.** The approve checklist (basics / quorum / agenda / pre-start decisions / templates) renders only while the meeting is `DRAFT` or `WAITING_TO_START`, the same window the schedule notes use. A `STARTED`, `COMPLETED`, or `CANCELED` meeting shows no approval checklist, because no approve gate remains for it to describe.
+**Readiness card.** The approve checklist (basics / quorum / agenda / templates — pre-start decisions are optional and omitted from blockers) renders only while the meeting is `DRAFT` or `WAITING_TO_START`, the same window the schedule notes use. A `STARTED`, `COMPLETED`, or `CANCELED` meeting shows no approval checklist, because no approve gate remains for it to describe.
 
 **Subscription is not a readiness row.** Active-subscription guidance for approve lives in the draft **schedule notes** only (`scheduleNoteSubscriptionRequired` / `scheduleNoteSubscriptionMissing` from `me.currentSubscription`). Do not add a readiness checklist item or place denial copy under the Approve button. Backend enforcement: `Customer.can` `MEETING`/`approve` → `getCurrentSubscription` → `MEETING_ACTIVE_SUBSCRIPTION_REQUIRED` (`meeting-domain.md` §9.1b). Live entry (handshake / LiveKit `org_host`) uses the same helper under §9.1c — not this checklist. Checkout UX: `flow-customer-subscription.md`.
 
@@ -684,6 +684,37 @@ Copy discipline applied to the two new messages: `MEETING_ALREADY_STARTED` also 
 | `.cursor/rules/backend-requesters-governance.mdc` | modified | Dropped the demote-helper example |
 | `.cursor/skills/website-customer-meeting-form/SKILL.md` | modified | Step 4b window wording |
 | `.cursor/skills/website-customer-form-modal/SKILL.md` | modified | `MeetingTemplatesModal` listed as a canonical registered customer form modal |
+
+### 12.7 Optional pre-start decisions (this slice)
+
+Pre-start (`PRE_START`) decisions are now optional for meeting approval: approving a draft meeting with zero pre-start decisions succeeds (quorum, agenda, notify templates, invite window, and active subscription gates remain intact). When one or more `PRE_START` decisions exist, the live pre-start check-in ballot gate (`isPreStartVotesComplete`) remains enforced; when none exist, the live `MeetingDecisionsAndVotePage` hides the empty pre-start section.
+
+#### Backend (`backend/` repo)
+
+| Path | Status | Role | Doc |
+|---|---|---|---|
+| `src/app/orm/models/Customer.ts` | modified | Removed `preStartCount < 1` (`MEETING_DECISION_REQUIRED`) from `Ability.MEETING` `approve` | `meeting-domain.md` §9.1b |
+| `src/resources/trans/ar/messages.ts`, `en/messages.ts` | modified | Removed unused `MEETING_DECISION_REQUIRED` key | `meeting-domain.md` §9.5 |
+
+#### Website (`website/` repo)
+
+| Path | Status | Role | Doc |
+|---|---|---|---|
+| `src/app/ui/components/customer/meetings/CustomerMeetingDetailsScreen.tsx` | modified | Removed `preStart` row from approve readiness checklist | §6.3, §6.5 |
+| `src/app/ui/components/customer/hooks/useCustomerHome.ts` | modified | Removed `decisions` from `FOCUS_MEETING_GQL` and `preStartDecisionDone` from `FocusReadiness` | `flow-customer-shell.md` §7, §12.3 |
+| `src/app/ui/components/customer/home/CustomerHomeScreen.tsx` | modified | Removed `preStartDecisionDone` from draft progress `checks` and the `preStart` row from `readinessRows` | `flow-customer-shell.md` §7, §12.3 |
+| `src/app/ui/components/meeting/pages/MeetingDecisionsAndVotePage.tsx` | modified | Hides empty pre-start section when `preStartRows.length === 0` | `organization-host-routing.md` §5.5 |
+| `src/resources/translations/ar.ts`, `en.ts` | modified | Removed unused `home.focus.readiness.preStart`, `meetingDetails.readinessDecisions`, and `meetingLayout.decisions.preStartEmpty`; updated `meetingDetails.sectionDecisionsPreStartHint` | §8 |
+| `lib/tsconfig.tsbuildinfo` | generated | `tsc` incremental cache | **excluded** |
+
+#### Root (`docs/` + `.agents/` + `.cursor/`)
+
+| Path | Status | Role |
+|---|---|---|
+| `docs/platforms/backend/contracts/meeting-domain.md`, `decision-domain.md` | modified | Optional pre-start approve wording |
+| `docs/platforms/website/flow-customer-meetings.md`, `flow-customer-shell.md`, `organization-host-routing.md` | modified | Optional pre-start readiness + live empty-section hide + this inventory |
+| `.agents/rules/decision-meeting-child.md`, `meeting-lifecycle-approve-lock.md`, `meeting-decisions-vote.md` (+ `.cursor/rules/*.mdc` mirrors) | modified | Optional pre-start governance sync |
+| `.agents/skills/website-meeting-decisions-vote/SKILL.md` (+ `.cursor/skills/` mirror) | modified | Optional pre-start skill sync |
 
 ## 13) Related
 

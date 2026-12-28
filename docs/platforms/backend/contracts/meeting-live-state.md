@@ -2,7 +2,7 @@
 
 ## Scope
 
-The collaborative state of a live meeting: the Yjs document that carries `subject`, `type`, `status`, `datetime`, `minMembersCount`, `participants`, `currentTalkMemberId`, `agendaItems`, and `decisions` while the meeting runs, the `meetings.live_state` BLOB that persists it, and the in-memory registry that owns the document per process.
+The collaborative state of a live meeting: the Yjs document that carries `subject`, `type`, `status`, `datetime`, `minMembersCount`, `participants`, `currentTalkMemberId`, `managerMemberId`, `screenShareMemberId`, `agendaItems`, and `decisions` while the meeting runs, the `meetings.live_state` BLOB that persists it, and the in-memory registry that owns the document per process.
 
 Transport (namespace, handshake, events, authorization): `docs/platforms/backend/contracts/meeting-realtime-socket.md`.
 Website consumer (`MeetingLiveProvider` / `useMeetingLive` / `useMeetingLiveSession`, SyncedStore): `docs/platforms/website/organization-host-routing.md` §5.1, §5.3.
@@ -93,6 +93,8 @@ type MeetingLiveMap = {
     minMembersCount: number;     // from SQL Meeting.min_members_count
     participants: Record<string, MeetingLiveParticipant>; // keyed by member id
     currentTalkMemberId: string | null; // null = nobody speaking; else participants key
+    managerMemberId: string | null;     // null = chair only; else single live delegated manager (MEMBER | VIEWER)
+    screenShareMemberId: string | null; // null = managers only; else single non-manager granted one-shot screen share
     agendaItems: Record<string, MeetingLiveAgendaItem>;   // keyed by agenda item id
     decisions: Record<string, MeetingLiveDecision>;       // keyed by decision id (all phases)
 };
@@ -100,7 +102,7 @@ type MeetingLiveMap = {
 
 Attendance is timestamp-only (`attendedAt` / `leftAt`); there is no separate boolean. Connection presence fields are seeded `OFFLINE` / null timestamps on first document create; writers that flip online/offline are **not** shipped yet (`meeting-realtime-socket.md` shipped limits).
 
-`talkTurn` is the live talk-queue order on the roster entry (`null` = not queued). Root `currentTalkMemberId` is who is speaking now (`null` = nobody). Both are session-only (not SQL `talk_records` columns); they die on session reset (§3.1). Durable queue/history remains `TalkRecord` (`talk-record-domain.md`). **Shipped client writers:** the website meeting talk queue — non-chair `actions.raiseHand` / `lowerHand` (own `talkTurn`) and chair `actions.giveTalkFloor` / `removeFromTalkQueue` / `endTalkFloor` (`currentTalkMemberId` + others' `talkTurn`), all live-map only with **no** `TalkRecord` write and no SQL reflect (`organization-host-routing.md` §5.3 / §5.5). Queue order is FIFO on ascending `talkTurn`; the values are allocated client-side (`max + 1`, skipping taken values) and are internal — clients renumber for display. Granting the floor clears the grantee's `talkTurn` in the same transaction, so a floor holder is never also queued. Existing non-empty BLOBs are decoded as-is (no talk-field backfill).
+`talkTurn` is the live talk-queue order on the roster entry (`null` = not queued). Root `currentTalkMemberId` is who is speaking now (`null` = nobody). Root `managerMemberId` holds the single live delegated session manager (`null` = chair only; eligible `MEMBER` or `VIEWER`, chair-only assign/revoke in UI, co-managed with chair, persists inside `live_state` across reloads and dies on session reset). Root `screenShareMemberId` holds the single non-manager participant currently granted one-shot screen-share permission (`null` = managers only; cleared on stop/revoke/override). None of these four fields are SQL columns or reflected in `completeMeetingLiveToSql`; they die on session reset (§3.1). Durable queue/history remains `TalkRecord` (`talk-record-domain.md`). **Shipped client writers:** the website meeting session actions (`raiseHand` / `lowerHand` / `giveTalkFloor` / `removeFromTalkQueue` / `endTalkFloor` / `setMeetingManager` / `setScreenShareMember` / `releaseScreenShare`), all live-map only with **no** `TalkRecord` write and no SQL reflect (`organization-host-routing.md` §5.3 / §5.5). Queue order is FIFO on ascending `talkTurn`; the values are allocated client-side (`max + 1`, skipping taken values) and are internal — clients renumber for display. Granting the floor clears the grantee's `talkTurn` in the same transaction, so a floor holder is never also queued. Existing non-empty BLOBs are decoded as-is (no talk/manager/screen-share field backfill).
 
 `datetime` is the scheduled start used by the website client session gate for the self-check-in open window (`MeetingModel.ATTEND_OPEN_BEFORE_MS` — 30 minutes before start). It is seeded from SQL and is **not** a collaborative edit target.
 
@@ -172,7 +174,7 @@ The Sequelize row captured at load is the instance the flush writes through unti
 3. While the meeting is live, the document is the source of truth for those map fields. Every accepted update mutates the document, is broadcast to the room, and restarts the debounce.
 4. The BLOB trails the document by up to the debounce window (§7.1).
 5. Reconnect or a second participant replays the whole state through the sync handshake; nothing is read from the SQL columns again while the entry stays in memory.
-6. Chair `meeting.live.start` writes SQL `status → STARTED` immediately (no Yjs mutate/rebroadcast from the server). Chair `meeting.live.complete` runs `completeMeetingLiveToSql` (§6), then destroys the registry entry after commit.
+6. Manager (`isLiveManager`: chairperson or active non-left live `managerMemberId`) `meeting.live.start` writes SQL `status → STARTED` immediately (no Yjs mutate/rebroadcast from the server). Manager `meeting.live.complete` runs `completeMeetingLiveToSql` (§6), then destroys the registry entry after commit.
 
 ### 3.1 Requester-driven reset
 
@@ -217,7 +219,7 @@ static registerOrmAttrs = {
 
 ## 6) Applying live fields to SQL columns (complete reflect)
 
-Product decision: while the session runs, collaborative map fields are **not** written back to SQL on every `meeting.live.update`. Durable reflect runs **once** on chair `meeting.live.complete` via `completeMeetingLiveToSql`.
+Product decision: while the session runs, collaborative map fields are **not** written back to SQL on every `meeting.live.update`. Durable reflect runs **once** on manager (`isLiveManager`) `meeting.live.complete` via `completeMeetingLiveToSql`.
 
 **Immediate lifecycle SQL (outside complete):** `meeting.live.start` writes meeting `status → STARTED` only (B25 lifecycle exception). Live-map `status = "STARTED"` still fans out through the normal client `meeting.live.update` / Yjs path — the start controller must not encode or re-broadcast CRDT updates.
 
@@ -231,7 +233,7 @@ Signature: `completeMeetingLiveToSql(meeting: MeetingModel, fields: MeetingLiveC
 - `decisions` (incl. nested `votes`)
 - `participants` (attendance timestamps)
 
-**Not applied from live:** meeting `subject` / `type`. Talk queue (`talkTurn` / `currentTalkMemberId`) and connection presence stay session-only (no `TalkRecord` write).
+**Not applied from live:** meeting `subject` / `type`, `managerMemberId`, `screenShareMemberId`. Talk queue (`talkTurn` / `currentTalkMemberId`) and connection presence also stay session-only (no `TalkRecord` write).
 
 Transaction pattern (repo-native):
 
@@ -280,14 +282,15 @@ Until complete, GraphQL readers still see requester SQL values for collaborative
 | `backend/src/app/gql/bridges/customer/MeetingBridge.ts` | `registerOrmAttrs.expect: ["live_state"]` | §4 |
 | `backend/eng-hosam/@nodejs/gql/src/BridgeBase.ts` | `bootRegisteredAttrs()` exclusion semantics (library, not edited) | §4 |
 | `backend/package.json` | `yjs` dependency pin | Scope |
+| `backend/src/app/socket/controllers/meeting/MeetingIOControllerBase.ts` | binds all 5 live events for roster sockets; `isLiveManager(fields, participant)` | `meeting-realtime-socket.md` §3 |
 | `backend/src/app/socket/controllers/meeting/MeetingLiveSyncIOController.ts` | reads the registry document; maps `"MEETING_NOT_LIVE"` | `meeting-realtime-socket.md` §3 |
 | `backend/src/app/socket/controllers/meeting/MeetingLiveUpdateIOController.ts` | writes the registry document; enforces `MEETING_LIVE_STATUSES`; maps `"MEETING_NOT_LIVE"` | `meeting-realtime-socket.md` §3–§4 |
-| `backend/src/app/socket/controllers/meeting/MeetingLiveStartIOController.ts` | chair SQL `STARTED`; bind `entry.meeting` | `meeting-realtime-socket.md` §3.4 |
-| `backend/src/app/socket/controllers/meeting/MeetingLiveCompleteIOController.ts` | chair complete → `completeMeetingLiveToSql` | `meeting-realtime-socket.md` §3.5; §6 |
+| `backend/src/app/socket/controllers/meeting/MeetingLiveStartIOController.ts` | manager (`isLiveManager`) SQL `STARTED`; reload + bind `entry.meeting` | `meeting-realtime-socket.md` §3.4 |
+| `backend/src/app/socket/controllers/meeting/MeetingLiveCompleteIOController.ts` | manager (`isLiveManager`) complete → reload + `completeMeetingLiveToSql` | `meeting-realtime-socket.md` §3.5; §6 |
 
 ## 9) Change set inventory (durable agenda/decision enums + live SQL seed)
 
-**Current ship.** Durable `AgendaItem.status` (`agendaItemStatus`) and `decisionStatus.CANCELED`; customer GQL mirrors; first empty `live_state` seeds agenda `status` and decision `votes` from SQL. Session-only live fields: `isLiveCreated` (agenda/decision), `talkTurn`, `currentTalkMemberId`. Active agenda = `status: "DISCUSSING"`; active DURING decision = `status: "UNDER_VOTING"` — **no** root `currentAgendaItemId` / `currentDecisionId`. Live map contract + seed order: §§1.2–1.3. **Shipped website live writers:** chair `setAgendaItemStatus` (map `status` only), the talk-queue set `raiseHand` / `lowerHand` / `giveTalkFloor` / `removeFromTalkQueue` / `endTalkFloor` (`talkTurn` + `currentTalkMemberId` only), and the decisions set `castVote` / `setDecisionStatus` / `clearDecisionVotes` (decision `status` / `votingType` / nested `votes` only) — none reflect to SQL, talk turns write no `TalkRecord` row, and casts write no `Vote` row. **Not shipped:** `isLiveCreated` live writers (create path ready on complete). Talk queue / TalkRecord still not reflected on complete.
+**Current ship.** Durable `AgendaItem.status` (`agendaItemStatus`) and `decisionStatus.CANCELED`; customer GQL mirrors; first empty `live_state` seeds agenda `status` and decision `votes` from SQL. Session-only live fields: `isLiveCreated` (agenda/decision), `talkTurn`, `currentTalkMemberId`, `managerMemberId`, `screenShareMemberId`. Active agenda = `status: "DISCUSSING"`; active DURING decision = `status: "UNDER_VOTING"` — **no** root `currentAgendaItemId` / `currentDecisionId`. Live map contract + seed order: §§1.2–1.3. **Shipped website live writers:** manager `setAgendaItemStatus` (map `status` only), chair-only `setMeetingManager` (`managerMemberId` + clear matching `screenShareMemberId`), manager `setScreenShareMember` / `releaseScreenShare`, the talk-queue set `raiseHand` / `lowerHand` / `giveTalkFloor` / `removeFromTalkQueue` / `endTalkFloor` (`talkTurn` + `currentTalkMemberId` only), and the decisions set `castVote` / `setDecisionStatus` / `clearDecisionVotes` (decision `status` / `votingType` / nested `votes` only) — none reflect to SQL until complete, talk turns write no `TalkRecord` row, and `managerMemberId`/`screenShareMemberId` never reflect to SQL. **Not shipped:** `isLiveCreated` live writers (create path ready on complete). Talk queue / TalkRecord still not reflected on complete.
 
 ### Backend
 
@@ -349,7 +352,7 @@ Until complete, GraphQL readers still see requester SQL values for collaborative
 
 ## 11) Change set inventory (live start + complete SQL reflect)
 
-**Current ship.** Dedicated `/meeting` lifecycle events `meeting.live.start` / `meeting.live.complete` (chair-only). Immediate SQL `STARTED` on start; full durable reflect + `live_state = null` + registry destroy on complete (`completeMeetingLiveToSql`). Website `startMeeting` / `endMeeting` emit those events and batch live status. Init product CTA for end is documented in `organization-host-routing.md` §5.5 / §10s. B25 amended for this narrow lifecycle path. Behavior: §§2–3, §6; transport: `meeting-realtime-socket.md` §3.4–§3.5; website: `organization-host-routing.md` §5.3, §5.5.
+**Current ship.** Dedicated `/meeting` lifecycle events `meeting.live.start` / `meeting.live.complete` (chair or active non-left live `managerMemberId` via `isLiveManager`; bound on all authenticated roster sockets). Immediate SQL `STARTED` on start; full durable reflect + `live_state = null` + registry destroy on complete (`completeMeetingLiveToSql`). Website `startMeeting` / `endMeeting` emit those events and batch live status. Init product CTA for end is documented in `organization-host-routing.md` §5.5 / §10s. B25 amended for this narrow lifecycle path. Behavior: §§2–3, §6; transport: `meeting-realtime-socket.md` §3.4–§3.5; website: `organization-host-routing.md` §5.3, §5.5.
 
 ### Backend (`backend/`)
 
@@ -358,7 +361,7 @@ Until complete, GraphQL readers still see requester SQL values for collaborative
 | `src/app/helpers/MeetingLiveDocHelper.ts` | modified — `MeetingLiveCompleteFields`, `completeMeetingLiveToSql`, non-live `getOrCreate` gate, peek returns entry ref | §2, §6 |
 | `src/app/socket/controllers/meeting/MeetingLiveStartIOController.ts` | **added** | `meeting-realtime-socket.md` §3.4 |
 | `src/app/socket/controllers/meeting/MeetingLiveCompleteIOController.ts` | **added** | `meeting-realtime-socket.md` §3.5 |
-| `src/app/socket/controllers/meeting/MeetingIOControllerBase.ts` | modified — bound events + chair-only compose + `NOT_CHAIR` | `meeting-realtime-socket.md` §3 |
+| `src/app/socket/controllers/meeting/MeetingIOControllerBase.ts` | modified — bound events (all 5 for roster sockets) + `isLiveManager` + `NOT_CHAIR` | `meeting-realtime-socket.md` §3 |
 | `src/app/socket/controllers/meeting/MeetingLiveSyncIOController.ts` | modified — map `"MEETING_NOT_LIVE"` | `meeting-realtime-socket.md` §3.1 |
 | `src/app/socket/controllers/meeting/MeetingLiveUpdateIOController.ts` | modified — map `"MEETING_NOT_LIVE"` (still no SQL) | `meeting-realtime-socket.md` §3.2 |
 | `src/resources/configs/socket/io.ts` | modified — register start/complete | `meeting-realtime-socket.md` §1 |

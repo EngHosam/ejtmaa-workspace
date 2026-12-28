@@ -1,5 +1,5 @@
 ---
-description: Website Meeting broadcast client — useMeetingLiveKitRoom room ownership, track attach lifecycle, mic vs sound, chair screen share + camera mutual exclusion, cooperative mute-all, MeetingLiveBroadcast stage + viewer expand/minimize, raise-hand control and tile queue badges
+description: Website Meeting broadcast client — useMeetingLiveKitRoom room ownership, track attach lifecycle, mic vs sound, permissioned single-active screen share + camera mutual exclusion, cooperative mute-all, MeetingLiveBroadcast stage + viewer expand/minimize, raise-hand control and tile queue badges
 globs:
   - website/src/app/ui/components/meeting/MeetingLiveBroadcast.tsx
   - website/src/app/ui/components/meeting/MeetingHandRaisedOffIcon.tsx
@@ -38,10 +38,10 @@ Workflow: `.cursor/skills/website-meeting-broadcast/SKILL.md`.
 
 ## Screen share
 
-- Chair-only via UI gate `can.shareScreen` (`isChair && status === "STARTED"`); video-only (`setScreenShareEnabled(true, { audio: false })`). Keep `screenShareSupported` SSR-safe (`useEffect` check of `navigator.mediaDevices?.getDisplayMedia`) and show the chair switch disabled with `title` / `aria-label` when unsupported.
+- Permissioned, single-active, video-only via UI gate `can.shareScreen` (`STARTED && (isManager || (enterLive && screenShareMemberId === meId))`); video-only (`setScreenShareEnabled(true, { audio: false })`). Keep `screenShareSupported` SSR-safe (`useEffect` check of `navigator.mediaDevices?.getDisplayMedia`) and show the switch disabled with `title` / `aria-label` when unsupported or while the chairperson is actively sharing (`remoteChairSharing` → `screenShareChairActive`).
 - Guard screen-share enable with an in-flight ref (`screenSharePendingRef`), and guard both `.then()` and `.catch()` in `setPublishEnabled` against stale/disconnected rooms (stopping & unpublishing newly resolved tracks if the room disconnected while the picker was open).
 - Camera and screen share are mutually exclusive on **verified publish success only** (confirm live unmuted publication before quietly disabling the opposite track; rely solely on `syncPeers(room)` as the single reconciler in both mutual-exclusion `.then()` callbacks so `"unauthorized"` is never clobbered; picker cancel leaves camera untouched).
-- Render only the chairperson's `screenShareTrack` in the featured chair slot (chair's camera never moves into the remote grid). The chair sees `BroadcastLocalScreenPlaceholder` (avoiding infinite mirror); remote viewers see `fit="contain"` video plus opaque (`cardBackground` + `inputBorder`) screen-share badge and top-end Expand / Minimize button. Do **not** set `dir="auto"` on tile overlays or badges inside `<Flex>` (`stylis-plugin-rtl` flips CSS `direction: "ltr"` → `"rtl"` in Arabic automatically, whereas `dir="auto"` flips English LTR badges to RTL when a participant name is Arabic).
+- Render the single active `screenShareTrack` (priority: `chairId` → `managerMemberId` → `screenShareMemberId` → peer id) in the featured slot; when a non-chair participant shares in the featured slot, the chairperson's camera relocates temporarily to rank `-1` of `gridPeers` and returns once sharing stops. The active sharer sees `BroadcastLocalScreenPlaceholder` (avoiding infinite mirror); remote viewers (including the chairperson viewing a member's screen) see `fit="contain"` video plus opaque (`cardBackground` + `inputBorder`) screen-share badge and top-end Expand / Minimize button. Eligible remote tiles (and a non-manager presenting in the featured slot) show the compact top-end `screenShareAction` toggle button when `can.manageScreenShare && !remoteChairSharing` (rendered **after** `<BroadcastVideoAttach>`). Non-manager shares auto-release (`actions.releaseScreenShare()`) on the `enabled -> !enabled` falling edge, and active chair shares are never preempted by remote delegate grants (`isLocalScreenShareGrant`). Do **not** set `dir="auto"` on tile overlays or badges inside `<Flex>` (`stylis-plugin-rtl` flips CSS `direction: "ltr"` → `"rtl"` in Arabic automatically, whereas `dir="auto"` flips English LTR badges to RTL when a participant name is Arabic).
 - Expanding preserves Featured `<Col>` at child index `0` inside `<Flex>` so `BroadcastVideoAttach` never unmounts/remounts (W60), keeps remote `BroadcastMicAttach` outside `<Flex>`, and auto-exits via both derived `expanded = canExpandScreen && screenExpanded` and `useEffect` reset.
 - Known and accepted: LiveKit JWT grants do not restrict `canPublishSources` by `MeetingParticipant.type` — do not describe the UI gate as server authorization.
 
@@ -64,14 +64,14 @@ Workflow: `.cursor/skills/website-meeting-broadcast/SKILL.md`.
 
 Talk state is live-map only (`participants[*].talkTurn`, `meeting.currentTalkMemberId`) and never changes media: no publish grant, no auto-unmute, no featured-slot swap. Contract: `.cursor/rules/meeting-talk-queue.mdc`.
 
-- **Featured tile stays the chairperson.** Floor status is signalled with tile chrome, never by promoting the speaker into the featured slot.
+- **Talk queue never swaps the featured tile** (only active screen share may temporarily occupy the featured slot, relocating the chairperson to grid rank `-1`). Floor status is signalled with tile chrome, never by promoting the speaker into the featured slot.
 - Tile chrome props are `queued` / `hasFloor` / `queuedAria` / `floorAria` and are mutually exclusive (`hasFloor` wins). Floor = accent border + inset start rail + accent name text + `FiMic` disc; queued = `HiOutlineHandRaised` disc on `sectionAccentBackground`. Both discs are `role="img"` with a label (they carry state), while the rail is `aria-hidden`.
-- Grid order is a total rank: floor holder → local viewer → queued by `talkTurn` → everyone else by earliest `attendedAt ?? onlineAt`, then `participantId.localeCompare`. Keep the queued bucket on the same key the chair page sorts by.
+- Grid order is a total rank: relocated chairperson (when a non-chair screen share is featured) → floor holder → local viewer → queued by `talkTurn` → everyone else by earliest `attendedAt ?? onlineAt`, then `participantId.localeCompare`. Keep the queued bucket on the same key the `talkQueue` page sorts by.
 - Raise-hand button renders on `can.raiseHand || can.lowerHand` (never for the chair), and `raised` is `can.lowerHand` — no local pressed state.
 - The raised label names the **cancel action** (`handRaised`), so it doubles as the accessible name; do not add a fixed `handAria` noun that contradicts it. `aria-pressed` carries state.
 - Pressed icon is `MeetingHandRaisedOffIcon` (local `IconType`: `HiOutlineHandRaised` path + `FiMicOff`-style slash) so the cancel meaning survives at `SW.max_sm` where the label is hidden and replaced by the ahead-count.
 - The count shown is **people ahead** (lower `talkTurn`, plus the floor holder when it is not me) — never the raw `talkTurn`.
-- No pulse or badge on the hand button; the ambient queue signal is the chair's drawer tile.
+- No pulse or badge on the hand button; the ambient queue signal is the manager's `talkQueue` drawer tile.
 
 ## Forbidden
 

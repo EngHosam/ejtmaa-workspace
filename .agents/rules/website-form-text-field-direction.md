@@ -1,7 +1,7 @@
 ---
 trigger: glob
 globs: "**/website/src/app/ui/components/form/FormTextField.tsx, **/website/src/app/ui/components/auth/AuthTextField.tsx, **/website/src/app/ui/components/form/**/*.tsx, **/docs/platforms/website/flow-form-foundation.md"
-description: "FormTextField must inherit page locale direction; never force ltr/ta_l (Arabic caret stays at start)"
+description: "FormTextField must inherit page locale direction (never force ltr/ta_l) and set WebkitTextFillColor on ::placeholder whenever WebkitTextFillColor is set on the input"
 ---
 
 # Website FormTextField direction
@@ -14,6 +14,7 @@ Applies when editing shared text inputs under `website/src/app/ui/components/for
 
 - Use logical alignment: `textAlign: "start"` in `cssStyle`.
 - Do **not** set Utils `ltr` or `ta_l` on the native `<input>` / `<textarea>`.
+- **WebKit/Chromium placeholder contrast:** whenever a shared form `<input>` / `<textarea>` (e.g. `FormTextField`, `FormColorField`) sets `WebkitTextFillColor: inputTextColor` on the input, its `"&::placeholder"` rule MUST explicitly set `WebkitTextFillColor: placeholderColor` (`semanticColor.textTertiary`) with `opacity: 1`. Otherwise Chromium/WebKit inherits the dark input `WebkitTextFillColor` onto placeholder text and ignores `color`.
 
 ### Exception — optional `suffix`
 
@@ -21,7 +22,7 @@ When `suffix` is set, the **input + suffix** wrapper `Row` uses Utils `ltr` so t
 
 ## Why
 
-Forcing `direction: ltr` + left align on an RTL page makes the caret appear stuck at the visual start when typing Arabic (and fights the product’s default `ar` locale). Host suffixes are machine LTR chrome and must remain right-aligned regardless of page locale.
+Forcing `direction: ltr` + left align on an RTL page makes the caret appear stuck at the visual start when typing Arabic (and fights the product’s default `ar` locale). Host suffixes are machine LTR chrome and must remain right-aligned regardless of page locale. Setting `WebkitTextFillColor` on `::placeholder` with `opacity: 1` keeps placeholder copy legible at WCAG AA contrast in both light and dark modes.
 
 ## Forbidden
 
@@ -31,5 +32,5 @@ Forcing `direction: ltr` + left align on an RTL page makes the caret appear stuc
 
 ## Reference
 
-- Canonical: `website/src/app/ui/components/form/FormTextField.tsx`
+- Canonical: `website/src/app/ui/components/form/FormTextField.tsx`, `website/src/app/ui/components/form/FormColorField.tsx`
 - Flow: `docs/platforms/website/flow-form-foundation.md`

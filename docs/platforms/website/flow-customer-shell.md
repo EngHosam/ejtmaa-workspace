@@ -1,4 +1,4 @@
-﻿# Website Flow — Customer Main Shell (`CUSTOMER_MAIN` layout)
+# Website Flow — Customer Main Shell (`CUSTOMER_MAIN` layout)
 
 Customer portal contract for the customer shell (see `overview.md`).
 
@@ -144,7 +144,7 @@ Private `useShallowAdapter` ids (do **not** share directory/history adapters):
 
 - `customer-home-members` / `channels` / `templates` — `total_count` probes
 - `customer-home-meetings-draft|waiting|started` — status-filtered slices (UI cap 5)
-- `customer-home-focus-meeting` — `meeting(id)` for readiness (same facts as details, no can* abilities)
+- `customer-home-focus-meeting` — `meeting(id)` for readiness (basics / voting quorum / agenda / notify templates — pre-start decisions are optional and omitted from the home query and readiness checklist; no `can*` abilities)
 - `customer-home-me-ability` — `me.canCreateMeeting`
 - Org + subscription from existing `useMe()`
 
@@ -344,6 +344,10 @@ Exhaustive inventory for aligning the home focus status card with `MeetingMetaCh
 ### 12.2 Voting quorum on the focus ring (this go-doc slice)
 
 `FocusReadiness.participantCount` became `votingCount`, computed by the shared `countVotingParticipants` mirror so the hero ring and the readiness row match the Ability quorum gate (`CHAIRPERSON` + `MEMBER` only). Touched here: `customer/hooks/useCustomerHome.ts` and `customer/home/CustomerHomeScreen.tsx`. Full cross-repo inventory for that slice, including the backend gates it mirrors: `flow-customer-meetings.md` §12.5.
+
+### 12.3 Optional pre-start decisions on Home focus readiness
+
+Pre-start decisions are no longer an approval prerequisite, so `useCustomerHome.ts` dropped `decisions` from `FOCUS_MEETING_GQL` and removed `preStartDecisionDone` from `FocusReadiness`, and `CustomerHomeScreen.tsx` removed `preStartDecisionDone` from the draft progress `checks` array and the `preStart` row from `readinessRows` (3 draft readiness checks remain: voting quorum, agenda, notify templates). Full cross-repo inventory for optional pre-start decisions: `flow-customer-meetings.md` §12.7.
 
 ## 13) Related
 

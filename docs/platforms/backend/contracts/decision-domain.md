@@ -26,7 +26,7 @@ Out of scope (not shipped):
 
 `Decision` is a **non-actor** ordered decision item belonging to a `Meeting`.
 
-- `phase = PRE_START` — prepare-window decision; required for meeting approve completeness (≥1).
+- `phase = PRE_START` — optional prepare-window decision (not required for meeting approve); when present, voters must cast their ballots before live check-in.
 - `phase = DURING` — may be pre-staged in the prepare window (same write rules as PRE_START while `notify_status === NOT_STARTED`); live-session writes are a separate Ability/UI slice (CRDT-only today — `../../website/organization-host-routing.md` §5.3).
 - Status / voting-type fields describe voting lifecycle; durable casts live on `Vote` (`vote-domain.md`).
 - Tenant isolation is inherited via `Meeting.organization_id`.

@@ -49,21 +49,19 @@ Public organization identification (the HTTP `organizationId` header, the option
 All meeting controllers extend `backend/src/app/socket/controllers/meeting/MeetingIOControllerBase.ts`, which owns:
 
 - the `MeetingSocketData` socket typing (declared once instead of per controller),
-- `MEETING_CHAIR_ONLY_EVENTS = ["meeting.live.start", "meeting.live.complete"]`,
-- `MEETING_BOUND_EVENTS` composed as `sync` + `update` + `...MEETING_CHAIR_ONLY_EVENTS` + `disconnect`,
-- `meetingBoundEvents({ only? , except? })` — chair sockets get the full set; non-chair omits chair-only events (`.some` membership, no string cast),
+- `MEETING_BOUND_EVENTS = ["meeting.live.sync", "meeting.live.update", "meeting.live.start", "meeting.live.complete", "disconnect"]` — bound for all authenticated roster participants so a mid-session delegated manager can invoke lifecycle events without reconnecting,
+- `meetingBoundEvents({ only?, except? })` — returns the bound event set,
+- `isLiveManager(fields, participant)` — returns `true` for `CHAIRPERSON`, or when `fields.managerMemberId === participant.get("member_id")` and `!fields.participants?.[memberId]?.leftAt`,
 - `MeetingLiveErrorCode = "NOT_VALID" | "MEETING_NOT_LIVE" | "NOT_CHAIR"`,
-- `rejectLive(code)` — emits `meeting.live.error` to the caller and returns the **role-appropriate** bound set, so a rejection never unbinds the session.
-
-Chair detection uses `currentParticipant(this.socket)` from the middleware helpers — never raw `socket.data.participant`.
+- `rejectLive(code)` — emits `meeting.live.error` to the caller and returns `meetingBoundEvents()`, so a rejection never unbinds the session.
 
 | Controller | Event | Behavior | Returns |
 |---|---|---|---|
 | `MeetingConnectionIOController` | connection | joins `Rooms.MEETING(meetingId)` via `currentMeeting(socket, true)` | `meetingBoundEvents()` |
 | `MeetingLiveSyncIOController` | `meeting.live.sync` | loads the registry document and answers the caller with the diff it is missing plus the server state vector; maps `"MEETING_NOT_LIVE"` → `rejectLive` | `meetingBoundEvents()` |
 | `MeetingLiveUpdateIOController` | `meeting.live.update` | validates, gates on status, applies to the document, broadcasts to the rest of the room; no SQL column writes; maps `"MEETING_NOT_LIVE"` → `rejectLive` | `meetingBoundEvents()` |
-| `MeetingLiveStartIOController` | `meeting.live.start` | chair + `WAITING_TO_START` → SQL `STARTED`; bind socket meeting into registry entry when present; **no** Yjs mutate/rebroadcast | `meetingBoundEvents()` |
-| `MeetingLiveCompleteIOController` | `meeting.live.complete` | chair + reload `STARTED` → `readLiveFields` + `completeMeetingLiveToSql`; **no** `meeting.live.completed` emit | `meetingBoundEvents()` |
+| `MeetingLiveStartIOController` | `meeting.live.start` | reload + `WAITING_TO_START` + chair or active live `managerMemberId` → rebind registry `entry.meeting` + SQL `STARTED`; **no** Yjs mutate/rebroadcast | `meetingBoundEvents()` |
+| `MeetingLiveCompleteIOController` | `meeting.live.complete` | reload + `STARTED` + chair or active live `managerMemberId` → `readLiveFields` + `completeMeetingLiveToSql`; **no** `meeting.live.completed` emit | `meetingBoundEvents()` |
 | `MeetingDisconnectIOController` | `disconnect` (`once`) | Socket.IO native disconnect; temporary probe log of meeting/member/reason | `[]` (no listeners remain on a closed socket; post-handler sync is skipped when already disconnected) |
 
 Because the handler-array return is absolute, every live meeting handler returns the full set for that socket's role; nothing in this surface intentionally drops a listener while the socket is open. `MeetingDisconnectIOController` returns `[]` because the socket is closing.
@@ -112,24 +110,24 @@ Client contract (`useMeetingLiveInstance` via `MeetingLiveProvider`):
 
 Product UI reads linking via `useMeetingLiveSession().linking` under `MeetingLiveSessionProvider` (`organization-host-routing.md` §5.3).
 
-### 3.4 `meeting.live.start` (chair lifecycle SQL)
+### 3.4 `meeting.live.start` (manager lifecycle SQL)
 
 No inbound payload.
 
-1. `currentParticipant(...).get("type") === "CHAIRPERSON"` else `rejectLive("NOT_CHAIR")`.
-2. Handshake meeting `status === "WAITING_TO_START"` else `rejectLive("MEETING_NOT_LIVE")`.
-3. If a registry entry exists (`peekMeetingLiveDoc`), set `entry.meeting = meeting` (same instance as the socket row).
+1. `await meeting.reload()` then `status === "WAITING_TO_START"` else `rejectLive("MEETING_NOT_LIVE")`.
+2. If `currentParticipant(...).get("type") !== "CHAIRPERSON"`, load `getOrCreateMeetingLiveDoc(meetingId)` (mapping `"MEETING_NOT_LIVE"` → `rejectLive("MEETING_NOT_LIVE")`) and check `isLiveManager(readLiveFields(doc), participant)` else `rejectLive("NOT_CHAIR")`.
+3. After `getOrCreate`, if a registry entry exists (`peekMeetingLiveDoc`), set `entry.meeting = meeting` (same instance as the socket row).
 4. `meeting.update({ status: "STARTED" })`.
 5. Do **not** mutate or broadcast the Yjs document — clients write live `status` through the existing `meeting.live.update` path.
 
-### 3.5 `meeting.live.complete` (chair durable reflect)
+### 3.5 `meeting.live.complete` (manager durable reflect)
 
 No inbound payload. No outbound `meeting.live.completed`.
 
-1. Chair gate (`NOT_CHAIR` otherwise).
-2. `meeting.reload()` then `status === "STARTED"` else `rejectLive("MEETING_NOT_LIVE")`.
-3. `getOrCreateMeetingLiveDoc`; on `"MEETING_NOT_LIVE"` → `rejectLive`.
-4. `completeMeetingLiveToSql(meeting, readLiveFields(doc))` — owns `Meeting().transaction({transaction}, …)` + `afterCommit` destroy (`meeting-live-state.md` §6).
+1. `await meeting.reload()` then `status === "STARTED"` else `rejectLive("MEETING_NOT_LIVE")`.
+2. `getOrCreateMeetingLiveDoc`; on `"MEETING_NOT_LIVE"` → `rejectLive`.
+3. Read `fields = readLiveFields(doc)` and verify `isLiveManager(fields, participant)` (`NOT_CHAIR` otherwise).
+4. `completeMeetingLiveToSql(meeting, fields)` — owns `Meeting().transaction({transaction}, …)` + `afterCommit` destroy (`meeting-live-state.md` §6).
 5. Return `meetingBoundEvents()`.
 
 ### 3.6 Mirroring
@@ -143,9 +141,9 @@ No inbound payload. No outbound `meeting.live.completed`.
 | Connection | `meeting_auth` handshake (§2) | no member token / roster row / ACTIVE org → no session at all |
 | Read live state | handshake + live-status gate on `getOrCreate` | any participant may `meeting.live.sync` while the meeting is live; post-complete → `MEETING_NOT_LIVE` |
 | Write live CRDT | `MEETING_LIVE_STATUSES` in the update controller | only `WAITING_TO_START` and `STARTED` accept CRDT writes |
-| Lifecycle SQL | chair `MeetingParticipant.type === "CHAIRPERSON"` on start/complete | non-chair → `NOT_CHAIR`; events omitted from non-chair bound set |
+| Lifecycle SQL | `isLiveManager`: `CHAIRPERSON` or active live `managerMemberId` (`!leftAt`) on start/complete | unauthorized → `NOT_CHAIR`; events stay bound for all roster sockets to support mid-session delegation |
 
-**Still not gated on `meeting.live.update`:** participant type for ordinary CRDT field writes — a `VIEWER` on the roster can still push live updates while the meeting is live. Chair-only applies to **lifecycle** events only.
+**Shipped trust ceiling (explicit):** `meeting.live.update` has no participant-type write gate on CRDT keys, so reading `managerMemberId` from the shared live document gates UI/accidental triggers and stale role, not a hostile authenticated roster client crafting raw `meeting.live.update` Yjs payloads. Same trust boundary as talk queue, agenda, and voting.
 
 The update status read is the handshake snapshot (or rebound instance after start/complete on that socket) — see `meeting-live-state.md` §7.3.
 
@@ -184,7 +182,7 @@ Website: those refuses arrive as Socket.IO `connect_error` → linking `FAILED` 
 | `meeting.live.update` / `sync` / `complete` when `getOrCreate` throws `"MEETING_NOT_LIVE"` | `meeting.live.error` `MEETING_NOT_LIVE` |
 | `meeting.live.update` with bytes that are not a V2 update | `meeting.live.error` `NOT_VALID` |
 | `meeting.live.sync` with a corrupt `stateVector` | server silently answers with the full state (§3.1) |
-| Non-chair `meeting.live.start` / `complete` | `meeting.live.error` `NOT_CHAIR` |
+| Non-manager `meeting.live.start` / `complete` (not chairperson and not active non-left live `managerMemberId`) | `meeting.live.error` `NOT_CHAIR` |
 | Double complete / start when status wrong | `MEETING_NOT_LIVE` |
 | Meeting row deleted mid-session | registry load throws `"404"` through the errors funnel; no `meeting.live.error` is emitted |
 | Meeting status changed outside the live session | update gate may keep using the handshake snapshot until reconnect (`meeting-live-state.md` §7.3) |
@@ -209,12 +207,12 @@ Payloads are base64, which inflates the binary by roughly one third. The effecti
 | `src/resources/configs/socket/io.ts` | `/meeting` namespace, `meeting_auth`, meeting controllers, `meeting.live.*` child routes |
 | `src/app/socket/middlewares/MeetingAuthenticationIOMiddleware.ts` | handshake proof, `MeetingSocketData`, `current*` helpers |
 | `src/app/socket/middlewares/AuthenticationIOMiddleware.ts` | actor handshake `token` for `/customer`, `/supervisor` |
-| `src/app/socket/controllers/meeting/MeetingIOControllerBase.ts` | shared socket typing, bound-event set, `rejectLive` |
+| `src/app/socket/controllers/meeting/MeetingIOControllerBase.ts` | shared socket typing, bound-event set (all 5 events for every roster socket), `isLiveManager`, `rejectLive` |
 | `src/app/socket/controllers/meeting/MeetingConnectionIOController.ts` | room join + bound listener set |
 | `src/app/socket/controllers/meeting/MeetingLiveSyncIOController.ts` | sync handshake, server state vector, full-state fallback |
 | `src/app/socket/controllers/meeting/MeetingLiveUpdateIOController.ts` | payload validation; write gate via `MEETING_LIVE_STATUSES`; apply; room broadcast; no SQL |
-| `src/app/socket/controllers/meeting/MeetingLiveStartIOController.ts` | chair SQL `STARTED`; registry meeting bind |
-| `src/app/socket/controllers/meeting/MeetingLiveCompleteIOController.ts` | chair complete → `completeMeetingLiveToSql` |
+| `src/app/socket/controllers/meeting/MeetingLiveStartIOController.ts` | manager (`isLiveManager`) SQL `STARTED`; reload + registry `entry.meeting` rebind |
+| `src/app/socket/controllers/meeting/MeetingLiveCompleteIOController.ts` | manager (`isLiveManager`) complete → reload + `completeMeetingLiveToSql` |
 | `src/app/socket/controllers/meeting/MeetingDisconnectIOController.ts` | Socket.IO `disconnect` (`once`); temporary probe log |
 | `src/app/helpers/MeetingLiveDocHelper.ts` | registry + `completeMeetingLiveToSql` (`meeting-live-state.md`) |
 | `src/app/types/meeting.ts` | `MEETING_LIVE_STATUSES` / `MeetingLiveMap` mirror (`meeting-live-state.md` §1.2) |

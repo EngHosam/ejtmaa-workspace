@@ -59,6 +59,7 @@ Web-native requester form foundation for `website/`: the typed requester route m
 
 - Controlled via `useFormInput({ name })`.
 - Native direction follows the page locale (**do not** set Utils `ltr` / `ta_l` on the input). Use logical `textAlign: "start"` so Arabic caret/typing works.
+- Placeholder contrast (Chromium/WebKit): because the native `<input>` / `<textarea>` sets `WebkitTextFillColor: inputTextColor` for autofill readability, `"&::placeholder"` MUST also set `WebkitTextFillColor: placeholderColor` (`semanticColor.textTertiary`) with `opacity: 1` so Chromium/WebKit does not inherit dark `textPrimary` into placeholder text.
 - Optional `suffix` — chrome after the input (string or node). When present, the input+suffix row is Utils `ltr` so the suffix stays on the **visual right** in both `ar` and `en`. The bare input (no suffix) still follows page direction.
 - Rule: `.cursor/rules/website-form-text-field-direction.mdc`.
 - Product convention for customer workspace forms: **no placeholders** unless the product owner explicitly asks.
@@ -107,6 +108,7 @@ List these under shared form surfaces in §1 when adding more template helpers.
 - Native `input type="color"` swatch + hex text in one `FormInputWrapper` row.
 - Optional `fallback` hex for the picker when the form value is empty/invalid (org form uses `BrandColors.navy` / `BrandColors.orange`).
 - W29: `baseCssStyle` holds only `...ElementStyles.inputReset`; behavior/pseudo styles in `cssStyle`; padding via `p={0}` shorthand on the swatch.
+- Placeholder contrast: its hex `<input>` sets `WebkitTextFillColor: placeholderColor` + `opacity: 1` inside `"&::placeholder"` (same Chromium/WebKit rule as `FormTextField` §3.1).
 - Rule: `.cursor/rules/website-form-color-field.mdc`.
 
 ### 3.4b `FormFieldGroup`
@@ -321,12 +323,12 @@ Automatic via `ResMainMessageMiddleware` — do not re-toast in `afterSentSucces
 | `website/src/resources/configs/customer/formRoute.ts` | `buildCustomerMemberFormHref`, `buildCustomerMeetingFormHref`, `buildCustomerMessageChannelFormHref`, `buildCustomerMessageTemplateFormHref` |
 | `website/src/types/requesters/requesters.website.ts` | `customer.member`, `customer.messageChannel`, `customer.messageTemplate`, `customer.organization`, `customer.meeting` |
 | `website/src/app/ui/components/form/FormInputWrapper.tsx` | `headerArea`, `bareField`, field shorthands |
-| `website/src/app/ui/components/form/FormTextField.tsx` | `headerArea` / `inputReset` / field chrome |
+| `website/src/app/ui/components/form/FormTextField.tsx` | `headerArea` / `inputReset` / direction + optional `suffix` / `::placeholder` `WebkitTextFillColor` + `opacity: 1` (§3.1) |
 | `website/src/app/ui/components/form/FormTemplateVariableInsert.tsx` | human-label insert chips (§3.2c) |
 | `website/src/app/ui/components/form/FormMessageTemplateVariablesField.tsx` | Pro variable → number rows (§3.2c) |
 | `website/src/resources/configs/customer/messageTemplatePlaceholders.ts` | placeholder keys + normalize |
 | `website/src/app/ui/components/form/FormAvatarField.tsx` | avatar / logo field |
-| `website/src/app/ui/components/form/FormColorField.tsx` | color field |
+| `website/src/app/ui/components/form/FormColorField.tsx` | color field + hex input `::placeholder` `WebkitTextFillColor` + `opacity: 1` (§3.4) |
 | `website/src/app/ui/components/form/FormFieldGroup.tsx` | titled field cluster card (§3.4b) |
 | `website/src/app/ui/components/form/FormChoiceField.tsx` | discrete form choice tiles |
 | `website/src/app/ui/components/form/FormEntityPickerField.tsx` | entity picker field → modal |

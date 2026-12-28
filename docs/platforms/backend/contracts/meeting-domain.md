@@ -332,8 +332,7 @@ Approval is final. Once `approve` moves a meeting to `WAITING_TO_START`, every c
 1. `notify_start_at ≥ now` (§9.1a) — the invite window has not been missed.
 2. **Voting** roster count ≥ `min_members_count` — `countParticipants` filters `type IN (CHAIRPERSON, MEMBER)`; `VIEWER` rows never count toward quorum.
 3. ≥1 agenda item.
-4. ≥1 decision with `phase === PRE_START`.
-5. Notify templates per contact mode on roster members’ `email` / `mobile`:
+4. Notify templates per contact mode on roster members’ `email` / `mobile` (`PRE_START` decisions are optional for approval; when added, voters must vote on them before live check-in):
 
 | Mode | Rule |
 |---|---|
@@ -410,7 +409,7 @@ Write-path Ability/Joi denials, plus live-entry subscription refuses (§9.1c):
 | Invite start already passed on approve | `MEETING_NOTIFY_TIME_PASSED` |
 | Update/approve/delete not draft | `MEETING_NOT_DRAFT` |
 | Cancel after the session started | `MEETING_ALREADY_STARTED` |
-| Quorum (voting types only) / agenda / decision / template gaps | dedicated `MEETING_*` message keys |
+| Quorum (voting types only) / agenda / template gaps | dedicated `MEETING_*` message keys |
 | Duplicate participant | `DUPLICATED` |
 | Other-org / missing | `NOT_PERMIT` / `404` |
 

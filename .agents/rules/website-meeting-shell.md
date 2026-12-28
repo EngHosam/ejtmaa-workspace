@@ -1,7 +1,7 @@
 ---
 trigger: glob
 globs: "**/website/src/app/ui/components/meeting/MeetingDrawerPanel.tsx, **/website/src/app/ui/components/meeting/MeetingHeader.tsx, **/website/src/app/ui/components/meeting/MeetingHeaderMe.tsx, **/website/src/app/ui/components/meeting/MeetingAttendanceCard.tsx, **/website/src/app/ui/components/meeting/MeetingLiveBroadcast.tsx, **/website/src/app/ui/components/meeting/MeetingPageOverlay.tsx, **/website/src/app/ui/components/meeting/MeetingPrimaryButton.tsx, **/website/src/app/ui/components/meeting/MeetingMetaChip.tsx, **/website/src/app/ui/components/meeting/hooks/useMeetingAttendance.ts, **/website/src/app/ui/components/FilterCountChips.tsx, **/website/src/app/ui/components/meeting/MeetingDrawerOverlay.tsx, **/website/src/app/ui/components/meeting/MeetingAgendaCard.tsx, **/website/src/app/ui/components/meeting/hooks/useMeetingAgenda.ts, **/website/src/app/ui/components/meeting/MeetingTalkQueueCard.tsx, **/website/src/app/ui/components/meeting/hooks/useMeetingTalkQueue.ts, **/website/src/app/ui/components/meeting/pages/**, **/website/src/app/ui/components/meeting/hooks/useMeetingPage.tsx, **/website/src/app/ui/components/meeting/hooks/useOrganization.ts, **/website/src/app/ui/components/HomeMark.tsx, **/website/src/app/ui/layouts/MeetingLayout.tsx, **/website/src/app/ui/pages/Meeting.tsx"
-description: "Organization-host Meeting shell IA — role drawer tiles, wide live tile, Meeting info after live, STARTED broadcast + frosted MeetingPageOverlay, FlexContainer content column, header identity, in-shell MeetingPage (incl. agenda, talk queue)"
+description: "Organization-host Meeting shell IA — capability-gated drawer tiles, wide live tile, Meeting info after live, STARTED broadcast + frosted MeetingPageOverlay, FlexContainer content column, header identity, in-shell MeetingPage (incl. agenda, talk queue, decisions)"
 ---
 
 # Website Meeting shell (org host)
@@ -95,7 +95,8 @@ Exclusive scroll owners (Init, Live waiting, and any future exclusive page under
 
 ## Attendance log (`"attendance"`)
 
-- Chairperson-only. Page owns bounce: non-chair → `setPage("init")` + render `null` (same pattern as locked `MeetingLivePage`). Data hook has no navigation side effects.
+- Chair and active delegated manager (`can.manageMeeting`). Page owns bounce: `!canAccess` → `setPage("init")` + render `null` (same pattern as locked `MeetingLivePage`). Data hook has no navigation side effects.
+- Card action strip (non-chair non-left rows): chair sees `delegateAction` (`setMeetingManager`) and managers see `screenShareAction` (`setScreenShareMember`, omitted for the active delegate who already holds `can.shareScreen`). Active delegated rows show a `delegateBadge` chip (`sectionBrandBackground` / `textBrand`).
 - Quorum strip only when `typeof meeting.minMembersCount === "number"` and `> 0` (hide when missing on older BLOBs — no invented default). Numerator = `CHAIRPERSON` \| `MEMBER` with bucket `present` via `countQuorumPresent`.
 - Helpers + data: `hooks/useMeetingAttendance.ts` (pure bucket/sort/quorum helpers live in the same file as the hook). Filters UI: shared presentational `FilterCountChips` — page passes resolved options from the hook; no meeting translator inside the chip group. Card: `MeetingAttendanceCard.tsx` — own chrome (not `MeetingHeaderMe`).
 - Page copy: single translator `meetingLayout.attendance` (incl. `title`). Do not mix `drawer` translator for the page title.
@@ -107,12 +108,12 @@ Exclusive scroll owners (Init, Live waiting, and any future exclusive page under
 
 ## Drawer tiles (role IA)
 
-Role from `useMeetingLiveSession().me?.type` (`CHAIRPERSON` vs other).
+Role access from `useMeetingLiveSession().can.manageMeeting` (chairperson or active delegated manager vs other).
 
-| Role | Tiles (order) |
+| Access | Tiles (order) |
 |---|---|
-| Chairperson | `live`, Meeting info (`init`), `talkQueue`, `attendance`, `agenda`, `decisionsAndVote` |
-| Member / Viewer | `live`, Meeting info (`init`), `agenda`, `decisionsAndVote` |
+| Manager (`can.manageMeeting`) | `live`, Meeting info (`init`), `talkQueue`, `attendance`, `agenda`, `decisionsAndVote` |
+| Other Member / Viewer | `live`, Meeting info (`init`), `agenda`, `decisionsAndVote` |
 
 - **No** `participants` tile.
 - Meeting info is full-row after `live` (`itemHome` + `HomeMark`; `setPage("init")`; selected when `page === "init"`). Label: **Meeting info** / **معلومات الاجتماع**. Not above the grid; not an `init` id inside `DrawerGridItemDef[]`.
@@ -129,7 +130,7 @@ Role from `useMeetingLiveSession().me?.type` (`CHAIRPERSON` vs other).
 
 ## Talk queue (`"talkQueue"`)
 
-- Chairperson-only. Page owns bounce: non-chair → `setPage("init")` + render `null` (same pattern as `MeetingAttendancePage`). Data hook has no navigation side effects.
+- Chair and active delegated manager (`can.manageMeeting`). Page owns bounce: `!canAccess` → `setPage("init")` + render `null` (same pattern as `MeetingAttendancePage`). Data hook has no navigation side effects.
 - Data: `hooks/useMeetingTalkQueue.ts` from session `participants[*].talkTurn` + `meeting.currentTalkMemberId` (no GQL, no direct `batch`, **no** SQL `TalkRecord`).
 - Writes: `actions.giveTalkFloor` / `removeFromTalkQueue` / `endTalkFloor` only. Non-chair raise-hand belongs to the broadcast row, **not** this page and **not** the header.
 - Card: `MeetingTalkQueueCard.tsx`. Give-floor action renders only on the head row (`isHead && canGive`); Remove renders per row on `canRemove`.
@@ -141,7 +142,7 @@ Role from `useMeetingLiveSession().me?.type` (`CHAIRPERSON` vs other).
 ## Decisions & voting (`"decisionsAndVote"`)
 
 - All roles. Data: `hooks/useMeetingDecisions.ts` from session `meeting.decisions` (no GQL, no direct `batch`, **no** SQL `Vote`). Writes: `actions.castVote` / `setDecisionStatus` / `clearDecisionVotes` only.
-- Section order: Current vote panel (open `DURING` ballot) → in-meeting section → pre-start section. `DURING` rows are hidden until `meeting.status === "STARTED"`; each visible section renders `Empty` instead of collapsing.
+- Section order: Current vote panel (open `DURING` ballot) → in-meeting section → pre-start section (hidden when `preStartRows.length === 0` since pre-start decisions are optional). `DURING` rows are hidden until `meeting.status === "STARTED"`.
 - Current vote panel reuses the talk-queue floor chrome (`sectionBrandBackground` + `subtleDivider` + `caption` `textBrand` heading) — do not invent a third panel style.
 - Page renders only: `canCast` / `canStartVoting` / `canManage` / `adoptStatus` come from the hook. No capability math, no `meeting.status` read, in the page or the card.
 - Card: `MeetingDecisionCard.tsx` — sort badge, subject, status pill, meta line, two tally chips, then a `subtleDivider` hairline before the action stack. Cast pair and open-vote pair are filled half buttons; the recorded vote is the same pair rendered read-only (`disabled` + `disabledStyle` + `aria-pressed`); adopt / revote / cancel are transparent text buttons with icons.
@@ -151,11 +152,11 @@ Role from `useMeetingLiveSession().me?.type` (`CHAIRPERSON` vs other).
 
 ## Header identity
 
-- Current participant cluster: `MeetingHeaderMe` (avatar + name + type chip) when `me` exists; props from session `me.name` / `me.type` / `me.avatarUrl` + org `colors`; trailing push (`pushTrailing`).
+- Current participant cluster: `MeetingHeaderMe` (avatar + name + type chip + optional `delegateBadge` chip when `isDelegate`) when `me` exists; props from session `me.name` / `me.type` / `me.avatarUrl` + `isDelegate` (`me.type !== "CHAIRPERSON" && can.manageMeeting`) + org `colors`; trailing push (`pushTrailing`).
 - Do **not** import `customer/IdentityAvatar` into meeting shell — compose the avatar circle with org `primaryActionBackground` and `actionIconOnFill` for the empty glyph.
 - Type copy: `header.typeChairperson` / `typeMember` / `typeViewer` (`CHAIRPERSON` / `VIEWER` / else member). Visible text only — no redundant group `aria-label`.
-- Name: `name.trim()` only (no invented empty-name placeholder). Cluster `maxW` uses numeric rem (`maxW={14}`), not `"14rem"`.
-- **No talk control in the header.** Non-chair raise-hand lives on the broadcast action row (`.agents/rules/website-meeting-livekit-broadcast.md`); the chair administers the queue on the `talkQueue` page. Do not reintroduce `header.requestTalk` / `requestTalkAria` or a disabled mic placeholder.
+- Name: `name.trim()` only (no invented empty-name placeholder). Cluster `maxW` uses numeric rem (`maxW={isDelegate ? 18 : 14}`), not `"14rem"`.
+- **No talk control in the header.** Non-chair raise-hand lives on the broadcast action row (`.agents/rules/website-meeting-livekit-broadcast.md`); managers administer the queue on the `talkQueue` page. Do not reintroduce `header.requestTalk` / `requestTalkAria` or a disabled mic placeholder.
 
 ## Colors / Utils
 

@@ -25,8 +25,8 @@ Live-map fields: `.agents/rules/meeting-live-state.md` item 14. Stage chrome: `.
 
 ## Roles
 
-- Non-chair (`MEMBER` / `VIEWER`) raise/lower their **own** hand, from the broadcast action row only.
-- Chair administers floor and queue on the `talkQueue` page only. The chair has no hand control, and the header has no talk control at all.
+- Non-chair (`MEMBER` / `VIEWER`, including a delegated manager) raise/lower their **own** hand, from the broadcast action row only.
+- Chair and active delegated manager (`can.manageMeeting`) administer floor and queue on the `talkQueue` page only. The chair has no hand control, and the header has no talk control at all.
 - Every gate is a **client** gate (`can.*`); the socket does not enforce participant type. Do not describe it as authorization in code, copy, or docs.
 
 ## Forbidden

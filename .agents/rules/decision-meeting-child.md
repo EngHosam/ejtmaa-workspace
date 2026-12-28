@@ -25,8 +25,10 @@ Authoritative contract: `docs/platforms/backend/contracts/decision-domain.md`.
 - While the Meeting update Ability permits the prepare window
   (`notify_status === NOT_STARTED`), update and delete apply equally to both
   phases. Do not reintroduce a PRE_START-only requester gate.
-- Approve completeness remains separate: it requires at least one `PRE_START`
-  decision, never a `DURING` decision.
+- Approve completeness does **not** require a `PRE_START` or `DURING` decision
+  (pre-start decisions are optional for approval). When one or more `PRE_START`
+  decisions exist on a meeting, voters must still vote on them before live
+  check-in (`meeting-decisions-vote.md`).
 
 ## Customer GQL
 
