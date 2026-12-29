@@ -130,6 +130,7 @@ Role access from `useMeetingLiveSession().can.manageMeeting` (chairperson or act
 
 ## Talk queue (`"talkQueue"`)
 
+- Visible label copy is **Floor requests** / **طلبات المداخلة** (`drawer.itemTalkQueue`, `talkQueue.title`, and related `meetingLayout.talkQueue` / `broadcast.handLowered` / `broadcast.tileQueuedAria` copy); keep internal page id, hook/component names, and translation namespace as `"talkQueue"`.
 - Chair and active delegated manager (`can.manageMeeting`). Page owns bounce: `!canAccess` → `setPage("init")` + render `null` (same pattern as `MeetingAttendancePage`). Data hook has no navigation side effects.
 - Data: `hooks/useMeetingTalkQueue.ts` from session `participants[*].talkTurn` + `meeting.currentTalkMemberId` (no GQL, no direct `batch`, **no** SQL `TalkRecord`).
 - Writes: `actions.giveTalkFloor` / `removeFromTalkQueue` / `endTalkFloor` only. Non-chair raise-hand belongs to the broadcast row, **not** this page and **not** the header.

@@ -17,6 +17,7 @@ Organization-host live A/V surface inside the Meeting shell. Shell / session con
 - `LaneFailed` accepts optional `title` / `description`; broadcast failure and `MeetingLinkingScreen` FAILED both use it instead of hand-rolled icon + message chrome.
 - i18n `ui.layouts.meetingLayout.broadcast.*` (ar + en) and `meetingLayout.linking.failedHint`.
 - Client-side selective remote camera subscription (`autoSubscribe: false` + `RemoteTrackPublication.setSubscribed` allowlist) and `Room` bandwidth/quality tuning (`adaptiveStream: { pixelDensity: 1, pauseVideoInBackground: false }`, `dynacast: false`, `VideoPresets.h540` camera capture/encoding, `AudioPresets.speech`; screen share kept at SDK default `h1080fps15`): meeting managers (`can.manageMeeting`: Chairperson or active Delegated Manager) subscribe to all remote cameras; non-managers subscribe only to the Chairperson's camera (both featured and relocated to grid rank `-1`) and the active talk-floor holder's camera (`meeting.currentTalkMemberId`, not queued `talkTurn` hands); a delegated manager's own camera follows the member rule; `Microphone` and `ScreenShare` remain subscribed for everyone, local camera preview is unchanged, and unsubscribed remote cameras fall back cleanly to the avatar tile with zero UI/badge/i18n additions.
+- Default-enabled remote audio playback (`soundStatus` starts `"enabled"` when a `Room` starts connecting, resets to `"muted"` on `disconnectRoom` idle/error, downgrades honestly to `"muted"` via `RoomEvent.AudioPlaybackStatusChanged(false)` if the browser blocks autoplay, preserves any muted speaker state — manual or autoplay-downgraded — via lockstep `soundMutedRef` across SDK-internal `AudioStreamAcquired` / macrotask `setTimeout(0)` iOS `visibilitychange` unmute loops and rejected `startAudio()` calls, and recovers via `room.startAudio()` on Sound click or successful local mic publish while not manually muted), Chairperson-only one-shot auto-mic on first `ConnectionState.Connected && page === "live"` (preserving latest mic state across reconnects via LiveKit `republishAllTracks`), per-kind `pendingEnableRef` publish guard with `ConnectionState.Connected` `.catch()` guard, and aligned `"طلبات المداخلة"` / `"Floor requests"` copy across the 9 `meetingLayout` talk-queue/hand keys.
 
 **Not shipped**
 
@@ -47,7 +48,7 @@ Mount chain: `MeetingLayout` (`MeetingLiveProvider` → `MeetingLiveSessionProvi
 
 | Package | Version | Role |
 |---|---|---|
-| `livekit-client` | `2.21.0` (exact) | Browser SDK: `Room`, `RoomOptions`, `RoomConnectOptions`, `RoomEvent`, `ConnectionState`, `Participant`, `RemoteParticipant`, `RemoteTrackPublication`, `Track`, `VideoPresets`, `AudioPresets` |
+| `livekit-client` | `2.21.0` (exact) | Browser SDK: `Room`, `RoomOptions`, `RoomConnectOptions`, `RoomEvent`, `ConnectionState`, `Participant`, `ParticipantEvent`, `RemoteParticipant`, `RemoteTrackPublication`, `Track`, `VideoPresets`, `AudioPresets` |
 
 Transitive additions in `website/yarn.lock`: `@livekit/protocol@1.50.4`, `@livekit/mutex@1.1.1`, `@bufbuild/protobuf@^1.10.0`, `jose@^6.1.0`, and an `events@^3.3.0` range folded into the existing `events@3.3.0` entry.
 
@@ -75,7 +76,7 @@ The union is the contract that keeps `Room.connect(url, token)` from being calle
 
 ## 5) Room hook — `useMeetingLiveKitRoom`
 
-Takes **no arguments**. Reads `{ token, url }` from `useMeetingLiveKitToken` and reads `{ meeting, can }` directly from `useMeetingLiveSession` (for `can.manageMeeting`, `chairId`, and `meeting.currentTalkMemberId` to drive selective remote camera subscriptions without changing the hook signature). Single source of LiveKit state for the broadcast; the component holds no room, track, or connection state of its own.
+Takes **no arguments**. Reads `{ token, url }` from `useMeetingLiveKitToken`, reads `{ meeting, me, can }` directly from `useMeetingLiveSession` (for `can.manageMeeting`, `chairId`, `meeting.currentTalkMemberId`, and strict chairperson check `me?.type === "CHAIRPERSON"`), and reads `{ page }` (read-only; never calls `setPage`) from `useMeetingPage` so Chairperson auto-mic waits for `page === "live"` without changing the hook signature. Single source of LiveKit state for the broadcast; the component holds no room, track, or connection state of its own.
 
 ### 5.1 Public shape
 
@@ -129,17 +130,18 @@ Read from publications, not from cached track events:
 | `screenShareTrack` | `getTrackPublication(Track.Source.ScreenShare)` | **`null` when the publication is muted, or when a remote publication is not subscribed** (`!isLocal && !isSubscribed`) — rendered in the featured slot for the single active presenter (`audio: false`) |
 | `micTrack` | `getTrackPublication(Track.Source.Microphone)` | Kept even while muted — dropping it would detach the element and tear down audio playback (§6.2) |
 
-`syncPeers` rewrites both `local` and `remotes` on every relevant room event: `ParticipantConnected`, `ParticipantDisconnected`, `TrackSubscribed`, `TrackUnsubscribed`, `TrackUnpublished`, `TrackMuted`, `TrackUnmuted`, `LocalTrackPublished`, `LocalTrackUnpublished`, and on `Connected` (plus whenever reactive subscription reconciliation changes a remote track's desired state). `RoomEvent.TrackPublished` reconciles the new publication's subscription directly without a redundant `syncPeers` call (the peer map updates on `TrackSubscribed` / `TrackUnsubscribed`). `syncPeers` also reconciles `screenShareStatus` and `videoStatus` against live local publications without clobbering `"unauthorized"` — so clicking the browser's native floating "Stop sharing" bar (`RoomEvent.LocalTrackUnpublished`) immediately flips `screenShareStatus` back to `"muted"`.
+`syncPeers` rewrites both `local` and `remotes` on every relevant room event: `ParticipantConnected`, `ParticipantDisconnected`, `TrackSubscribed`, `TrackUnsubscribed`, `TrackUnpublished`, `TrackMuted`, `TrackUnmuted`, `LocalTrackPublished`, `LocalTrackUnpublished`, and on `Connected` (plus whenever reactive subscription reconciliation changes a remote track's desired state). `RoomEvent.TrackPublished` reconciles the new publication's subscription directly without a redundant `syncPeers` call (the peer map updates on `TrackSubscribed` / `TrackUnsubscribed`). `syncPeers` also reconciles `screenShareStatus`, `videoStatus`, and `micStatus` (via live unmuted `Track.Source.Microphone` publication `!!localMicPub?.track && !localMicPub.isMuted`, since `readPeer` intentionally keeps muted `micTrack` attached) against live local publications without clobbering `"unauthorized"` — so clicking the browser's native floating "Stop sharing" bar (`RoomEvent.LocalTrackUnpublished`), unplugging a mic, or reconnecting via `republishAllTracks` keeps all three publish switches accurate.
 
 ### 5.4 Publish control
 
-`setPublishEnabled(kind, enable)` requires a room in `ConnectionState.Connected` (`connectedRoom` guard), guards screen-share enable with `canCaptureScreen()` and `screenSharePendingRef` (preventing duplicate `getDisplayMedia` pickers or LiveKit's 10-second pending-publish wait), then calls `setCameraEnabled` / `setMicrophoneEnabled` / `setScreenShareEnabled(true, { audio: false })` (or `setScreenShareEnabled(false)`):
+`setPublishEnabled(kind, enable)` requires a room in `ConnectionState.Connected` (`connectedRoom` guard), guards screen-share enable with `canCaptureScreen()`, and guards **all three** publish kinds (`video`, `mic`, `screen`) with a per-kind in-flight ref (`pendingEnableRef`) to prevent duplicate prompts or LiveKit's 10-second `waitForPendingPublicationOfSource` loop (while leaving disables unblocked), then calls `setCameraEnabled` / `setMicrophoneEnabled` / `setScreenShareEnabled(true, { audio: false })` (or `setScreenShareEnabled(false)`):
 
 - stale/disconnected room on settle (`roomRef.current !== room || room.state !== ConnectionState.Connected`) → stops & unpublishes any newly resolved track (`enable && pub?.track`) and returns without mutating state,
 - screen share and camera are **mutually exclusive on verified publish success only**: confirming a live unmuted `ScreenShare` publication quietly disables an active camera (`setCameraEnabled(false)`), and confirming a live unmuted `Camera` publication quietly disables an active screen share (`setScreenShareEnabled(false)`). Both mutual-exclusion `.then()` callbacks rely solely on `syncPeers(room)` as the single status reconciler (preserving `"unauthorized"` with no redundant manual setters). Cancelling the browser picker rejects without touching the camera,
-- reject (denied browser permission, missing device, cancelled picker) → status becomes `unauthorized` (never sets `screenShareStatus` to `"unauthorized"` on a failed disable).
+- microphone publish confirms a live unmuted `Track.Source.Microphone` publication before setting `micStatus` to `"enabled"`, and when `active && !userMutedSoundRef.current` calls `room.startAudio()` to unlock playback across all attached audio elements and restore `soundStatus` to `"enabled"` (guarded by `roomRef.current === room && !userMutedSoundRef.current`; on rejection, if `roomRef.current === room && soundMutedRef.current`, calls `muteAttachedRemoteAudio(room)`),
+- reject (denied browser permission, missing device, cancelled picker) → only when `roomRef.current === room && room.state === ConnectionState.Connected && enable`, status becomes `unauthorized` (a failed disable or mid-publish network drop never clobbers into `"unauthorized"`, while `pendingEnableRef` still clears).
 
-Nothing auto-publishes: the room connects with no camera, no mic, and no screen share, so a participant is silent and dark until they press a control. All three publish statuses start at `muted`.
+Camera and screen share never auto-publish, and non-chair roles (including Delegated Manager, Members, and Viewers) start with mic `muted`. For the **Chairperson only** (`me?.type === "CHAIRPERSON"`), `tryAutoEnableChairMic` calls `setPublishEnabled("mic", true)` **once per `Room`** on the first `ConnectionState.Connected && page === "live"` (`didAutoEnableChairMicRef`, reset in `resetMedia`): waiting for `page === "live"` prevents a hidden hot mic behind `MeetingPageOverlay` after an F5 reload onto `MeetingInitPage`, and firing at most once per `Room` guarantees that a brief signal/full reconnect preserves the Chairperson's latest mic state via LiveKit's `republishAllTracks` instead of re-unmuting a manually muted Chair.
 
 ### 5.5 Mic vs sound (two different controls)
 
@@ -148,7 +150,11 @@ Nothing auto-publishes: the room connects with no camera, no mic, and no screen 
 | Mic | `micStatus` | Publishes / mutes **my** microphone for everyone else |
 | Sound | `soundStatus` | Mutes **my** playback of remote audio only — never touches any publication |
 
-`soundStatus` starts at `muted` on mount and on every `resetMedia`, deliberately: browsers block autoplay of audio, so the first user gesture must be the one that starts playback. `changeSoundStatus("enabled")` sets state, then calls `room.startAudio()` **inside the click stack**; if the browser refuses, the promise rejects and the status reverts to `muted` so the button never lies about being on.
+`soundStatus` starts `"muted"` only while idle/disconnected (`disconnectRoom` calls `resetMedia("muted")` so `LaneFailed` and idle chrome never light up Sound in active fill) and switches to `"enabled"` as soon as a `Room` starts connecting (`new Room(...)` → `resetMedia("enabled")`, resetting `soundMutedRef.current = false` and `userMutedSoundRef.current = false`). Every state change flows through `updateSoundStatus(nextStatus)` so `soundMutedRef` stays synchronously locked to `soundStatus === "muted"`, separate from explicit manual mute intent (`userMutedSoundRef`):
+
+- **Honest autoplay downgrade:** `RoomEvent.AudioPlaybackStatusChanged(canPlayback)` is **downgrade-only** — when `alive && roomRef.current === room && !canPlayback` (e.g. direct F5 reload without a prior click), `soundStatus` immediately flips to `"muted"` and calls `muteAttachedRemoteAudio(room)` (and `Connected` checks `!room.canPlaybackAudio` defensively) so the button never claims to be on while silent. It never auto-flips back to `"enabled"` on `AudioPlaybackStatusChanged(true)` (avoiding Firefox/Safari muted-autoplay oscillation and preventing half-silent multi-peer rooms where an earlier paused element never had `startAudio()` called).
+- **Click-stack & mic-publish recovery:** `changeSoundStatus(nextStatus)` records `userMutedSoundRef.current = nextStatus === "muted"`, calls `updateSoundStatus(nextStatus)`, imperatively calls `muteAttachedRemoteAudio(room)` on `"muted"`, and on `"enabled"` calls `room.startAudio()` **inside the click stack** on `roomRef.current` (works even while `Connecting`/`Reconnecting`, with stale-room guard `if (roomRef.current !== room) return;` on rejection so the button reverts to `"muted"` and re-mutes attached remote audio elements even on partial `Promise.all` failure). A successful local mic publish while `!userMutedSoundRef.current` also calls `room.startAudio()` to resume all remote audio elements together (and re-mutes on rejection if `soundMutedRef.current` is still `true`).
+- **Preserving muted state against SDK internal `startAudio()`:** `livekit-client@2.21.0` internally invokes `room.startAudio()` (which synchronously sets `el.muted = false`) on `ParticipantEvent.AudioStreamAcquired` (first local mic capture) and on iOS Safari `visibilitychange`. The room effect binds `onAudioStreamAcquired` via `RoomEvent.SignalConnected` and a `document` `visibilitychange` handler that schedules a macrotask `setTimeout(..., 0)` (tracking and clearing `visibilityMuteTimer` on cleanup — never `queueMicrotask`, because native DOM event dispatch flushes microtasks between listeners before LiveKit's later-registered iOS `visibilitychange` listener runs). Both guard `alive && roomRef.current === room && soundMutedRef.current` and call `muteAttachedRemoteAudio(room)`, preserving **any** muted state (manual or autoplay-downgraded) while keeping `BroadcastMicAttach` untouched.
 
 ### 5.6 Mute-all (cooperative, data channel)
 
@@ -166,14 +172,14 @@ This is a request, not enforcement — see the ceilings in §10.1 and §10.2.
 One effect owns the room, keyed on `ready` / `token` / `url` plus the stable callbacks:
 
 1. Not ready → `disconnectRoom("idle")` and stop.
-2. `new Room(ROOM_OPTIONS)` (§5.8), `status = "connecting"`, `resetMedia()`.
-3. Bind the listener set (§5.3) including `ParticipantConnected` (reconcile participant + unconditional `syncPeers` when `alive`), `TrackPublished` (reconcile publication while `Connected`), and `DataReceived`.
-4. `room.connect(url, token, { autoSubscribe: false })`; on `ConnectionState.Connected` run `reconcileRoomSubscriptions(room, cameraVisibilityRef.current, true)` (`resync = true`) before `syncPeers(room)`; rejection → `disconnectRoom("error")`.
-5. Cleanup (unmount, token change, meeting leaves `STARTED`) → `alive = false` and `disconnectRoom("idle")`.
+2. `new Room(ROOM_OPTIONS)` (§5.8), `status = "connecting"`, `resetMedia("enabled")`.
+3. Bind the listener set (§5.3) including `SignalConnected` (`ParticipantEvent.AudioStreamAcquired` `soundMutedRef` guard), `AudioPlaybackStatusChanged` (downgrade-only + `muteAttachedRemoteAudio`), `ParticipantConnected` (reconcile participant + unconditional `syncPeers` when `alive`), `TrackPublished` (reconcile publication while `Connected`), `DataReceived`, and `document` `visibilitychange` (`soundMutedRef` macrotask `setTimeout(..., 0)` guard on iOS tab return).
+4. `room.connect(url, token, { autoSubscribe: false })`; on `ConnectionState.Connected` run `reconcileRoomSubscriptions(room, cameraVisibilityRef.current, true)` (`resync = true`), `syncPeers(room)`, downgrade `soundStatus` + `muteAttachedRemoteAudio(room)` if `!room.canPlaybackAudio`, and call `tryAutoEnableChairMic()`; rejection → `disconnectRoom("error")`.
+5. Cleanup (unmount, token change, meeting leaves `STARTED`) → `alive = false`, clear any pending `visibilityMuteTimer`, remove `document` `visibilitychange` and `localParticipant` `AudioStreamAcquired` listeners, and `disconnectRoom("idle")` (`resetMedia("muted")`).
 
-A separate policy-sync `useEffect` (declared before the room lifecycle effect and keyed on primitive `[canSeeAllCameras, chairId, floorMemberId, syncPeers]`) keeps `cameraVisibilityRef` current and reconciles an already-connected room without ever disconnecting or recreating `Room`.
+Two lightweight sync effects (declared before the room lifecycle effect) keep refs current without ever disconnecting or recreating `Room`: `[canSeeAllCameras, chairId, floorMemberId, syncPeers]` reconciles remote subscriptions, and `[isChair, isOnLivePage, tryAutoEnableChairMic]` updates `isChairRef` / `isOnLivePageRef` and runs the one-shot Chairperson auto-mic as soon as `Connected && page === "live"`.
 
-`disconnectRoom(next)` clears `roomRef` first, then `removeAllListeners()` + `disconnect()`, then sets the status and resets media state — so a late event from a dying room cannot repopulate peers. An effect-scoped `alive` flag guards the listeners and the connect rejection; the imperative paths (publish toggles, sound, mute-all) are guarded instead by `connectedRoom(roomRef)`, which requires a live room in `ConnectionState.Connected`.
+`disconnectRoom(next)` clears `roomRef` first, then `removeAllListeners()` + `disconnect()`, then sets the status and resets media state — so a late event from a dying room cannot repopulate peers. An effect-scoped `alive` flag guards the listeners and the connect rejection; imperative publish toggles and mute-all are guarded by `connectedRoom(roomRef)` (requiring `ConnectionState.Connected`), while `changeSoundStatus` reads `roomRef.current` directly (so `startAudio()` also works while `Connecting`/`Reconnecting` and stays a no-op on `idle`/`error`) with a stale-room check on rejection.
 
 ### 5.8 Selective camera subscription & room quality options
 
@@ -347,7 +353,7 @@ The manager mute-all pair sits in its own grouped well (`sectionAccentBackground
 | Trait | Shipped behavior |
 |---|---|
 | Click | `raised` → `actions.lowerHand`, otherwise `actions.raiseHand`. The action itself re-checks `can.*`, so a stale render cannot write |
-| Label | `handRaised` (`Cancel request (:turn)`) when raised, `handLowered` (`Request to speak`) otherwise — the raised label states the **action** because pressing it cancels; that is the one deliberate exception to the state-label rule below |
+| Label | `handRaised` (`Cancel request (:turn)`) when raised, `handLowered` (`Request the floor`) otherwise — the raised label states the **action** because pressing it cancels; that is the one deliberate exception to the state-label rule below |
 | Icon | `MeetingHandRaisedOffIcon` (hand + slash) when raised, `HiOutlineHandRaised` otherwise — the slash mirrors `FiMicOff` so the cancel meaning survives when the label is hidden |
 | Accessible name | Equals the visible label (no separate `…Aria` key), because the label already names the action; `aria-pressed` carries the raised state |
 | Chrome | Raised → `primaryActionBackground` + `primaryActionText`; otherwise `inputBackground` + `textPrimary`; `inputBorder` in both |
@@ -389,9 +395,9 @@ The manager mute-all pair sits in its own grouped well (`sectionAccentBackground
 | `soundAria` | Sound | الصوت |
 | `muteAllVideos` (+ `…Aria`) | Turn off all cameras (+ everyone else's) | إيقاف كاميرات الجميع (+ ما عدا كاميرتي) |
 | `muteAllMics` (+ `…Aria`) | Mute all microphones (+ everyone else's) | كتم ميكروفونات الجميع (+ ما عدا ميكروفوني) |
-| `handLowered` | Request to speak | طلب الحديث |
+| `handLowered` | Request the floor | طلب مداخلة |
 | `handRaised` | Cancel request (`:turn`) | إلغاء الطلب (`:turn`) |
-| `tileQueuedAria` | In the talk queue | في طابور الحديث |
+| `tileQueuedAria` | Requested the floor | في قائمة طلبات المداخلة |
 | `tileFloorAria` | Has the floor | معه الكلمة |
 | `screenShareOn` / `screenShareOff` | Screen share is on / Screen share is off | مشاركة الشاشة تعمل / مشاركة الشاشة متوقفة |
 | `screenShareUnsupported` | Screen share unsupported | مشاركة الشاشة غير مدعومة |
@@ -416,7 +422,7 @@ Copy rules observed here: a toggle label states the **current state** (never the
 2. **Mute-all is one-shot and cooperative.** A muted peer can immediately re-enable their camera/mic; there is no locked state, no "muted by chair" indicator, and no re-apply for someone who joins after the command.
 3. **`error` is terminal for the mounted stage.** `Disconnected` or a failed `connect` sets `error` and the UI offers copy only ("reload the page"). The token hook retries **network** failures while `STARTED`, but a rejected token (`error`) does not retry, and a disconnected room is not re-created without a new token identity.
 4. **`unauthorized` is sticky until the next attempt.** A denied camera/mic permission shows the off state; there is no browser-permission recovery guidance, and the status only changes when the user presses the control again.
-5. **Sound is off by default and needs a gesture** (browser autoplay policy). If the browser refuses `startAudio()`, the switch falls back to muted with no explanatory copy.
+5. **Sound starts enabled when a `Room` starts connecting, subject to browser autoplay policy.** Normal entry flows carry a prior user gesture (check-in / drawer / start meeting) so remote audio plays automatically; on a direct reload with no prior click, the browser blocks autoplay and `AudioPlaybackStatusChanged(false)` immediately downgrades the switch to muted until the user clicks Sound (`startAudio()`) or publishes a mic. If the browser still refuses `startAudio()`, the switch reverts to muted and re-mutes attached remote audio elements with no explanatory copy.
 6. **A source-muted microphone is indistinguishable in the UI.** If the OS or headset mutes the device, the publication still exists and stays attached, so remote peers see "mic on" and hear silence. Nothing in the app can detect or fix that — it is an operator-side check during incident triage.
 7. **The grid is unbounded, and selective camera visibility is client-side only.** Every remote peer still gets a tile (3 / 2 / 1 columns; no pagination or virtualization), while remote **camera** subscriptions are selectively gated (`autoSubscribe: false` + `setSubscribed` via `can.manageMeeting || chairId || currentTalkMemberId`) and down-scaled by `adaptiveStream` (`pixelDensity: 1`, `pauseVideoInBackground: false`) + `VideoPresets.h540` / `AudioPresets.speech`. Two explicit ceilings apply: (a) **no server-side privacy/subscription enforcement** — LiveKit JWTs still carry default `canSubscribe: true`, so a modified client could subscribe to any published camera (real enforcement would require server-side LiveKit track permissions or `updateSubscriptions`); (b) **`dynacast: false` uplink tradeoff** — because `dynacast` is intentionally left off alongside default `simulcast: true`, an enabled camera continues encoding and uploading its simulcast layers to the SFU even when zero remote viewers are subscribed to it (LiveKit Cloud meters downstream egress, not upstream).
 8. **Every roster member gets LiveKit's default grant** (publish + subscribe). `MeetingParticipant.type` is not mapped to publish permissions, so a `VIEWER` can publish media as far as LiveKit is concerned.
@@ -440,13 +446,15 @@ Copy rules observed here: a toggle label states the **current state** (never the
 | Active presenter clicks browser native "Stop sharing" bar | LiveKit fires `LocalTrackUnpublished` → `syncPeers` resets `screenShareStatus` to `muted` and clears `BroadcastLocalScreenPlaceholder`; non-manager calls `actions.releaseScreenShare()` (one-shot auto-expire); viewers auto-exit expanded mode and relocated chairperson camera returns to featured slot |
 | Unsupported browser (no `getDisplayMedia`) | Permitted sharer's screen-share switch renders disabled with `screenShareUnsupportedHint`; viewers still watch and expand an active screen share normally |
 | Chairperson starts sharing while delegated manager or granted member shares | `remoteChairSharing` disables non-chair switches (`screenShareChairActive`) and stops non-chair screen share; remote delegate grants never preempt an active chair share (`isLocalScreenShareGrant`) |
-| Browser blocks audio playback | `soundStatus` reverts to `muted` |
+| Browser blocks audio playback | `AudioPlaybackStatusChanged(false)` (or a rejected `startAudio()`) reverts `soundStatus` to `muted` and imperatively calls `muteAttachedRemoteAudio(room)`; any muted state (manual or autoplay-downgraded) stays muted across `AudioStreamAcquired` and iOS `visibilitychange` until the user clicks Sound or completes a verified mic publish while not manually muted |
+| Mid-publish network drop (`Reconnecting` / `SignalReconnecting`) | `setPublishEnabled` `.catch()` clears `pendingEnableRef` while skipping `"unauthorized"` (`room.state !== ConnectionState.Connected`) |
+| Chairperson first enters live broadcast (`Connected && page === "live"`) | One-shot `tryAutoEnableChairMic` enables the Chairperson's mic automatically; denied permission sets `micStatus` to `unauthorized` without retrying, and subsequent reconnects preserve the Chairperson's latest mic state (`republishAllTracks`) |
 | Peer mutes camera | Publication `isMuted` → `videoTrack: null` → avatar tile (no black or white frame) |
 | Non-manager views non-chair / non-floor peer with camera on | Camera publication stays unsubscribed (`autoSubscribe: false` / `!isSubscribed`) → `videoTrack: null` → avatar tile (zero extra badges or blank frames); local preview stays visible to the publisher |
 | Signal resume / reconnect after WS drop | `ConnectionState.Connected` runs `reconcileRoomSubscriptions(..., true)` (`resync = true`) so any dropped unsubscribe (`!desired && !!track`) is re-sent and any failed subscribe (`desired && !track`) is retried once |
 | Peer mutes mic | Track stays attached; audio goes silent without tearing down playback |
 | Chair not connected to the room | Featured tile renders the roster avatar and name |
-| Meeting leaves `STARTED` / component unmounts | Effect cleanup disconnects the room and resets media state to `muted` |
+| Meeting leaves `STARTED` / component unmounts | Effect cleanup removes listeners, disconnects the room, and resets publish + sound states to `muted` (`resetMedia("muted")`) |
 
 ## 12) Traceability map (this change set)
 
@@ -529,7 +537,7 @@ Full inventory (incl. governance mirrors): `organization-host-routing.md` §10v.
 
 Full cross-repo inventory (backend live map & socket controllers + website shell/attendance/talk/decisions/broadcast): `organization-host-routing.md` §10w.
 
-### Selective camera visibility & room quality tuning follow-up (latest change set)
+### Selective camera visibility & room quality tuning follow-up (later change set)
 
 | Path | State | Where described |
 |---|---|---|
@@ -538,11 +546,23 @@ Full cross-repo inventory (backend live map & socket controllers + website shell
 
 Full cross-repo inventory (website hook + root docs/rules/skills): `organization-host-routing.md` §10x.
 
+### Default speaker, chairperson auto-mic & floor-requests copy alignment follow-up (latest change set)
+
+| Path | State | Where described |
+|---|---|---|
+| `src/app/ui/components/meeting/hooks/useMeetingLiveKitRoom.ts` | modified — default-enabled `soundStatus` when a `Room` starts connecting (`resetMedia("enabled")`, `"muted"` on `disconnectRoom`), lockstep `soundMutedRef` via `updateSoundStatus` separate from `userMutedSoundRef`, downgrade-only `AudioPlaybackStatusChanged`, `muteAttachedRemoteAudio` on `SignalConnected` (`AudioStreamAcquired`), macrotask `setTimeout(0)` `visibilitychange` (with `roomRef` guard & timer cleanup), `"muted"`, `!canPlayback`, and rejected `startAudio()`, `roomRef.current` + stale-room guard in `changeSoundStatus`, `startAudio()` recovery after live mic publish, `ConnectionState.Connected` guard in `setPublishEnabled` `.catch()`, Chairperson-only one-shot auto-mic on first `Connected && page === "live"` (`useMeetingPage` read-only), per-kind `pendingEnableRef`, `syncPeers` local `micStatus` reconciliation | §1, §3, §5, §5.3–§5.5, §5.7, §10.5, §11 |
+| `src/resources/translations/ar.ts`, `src/resources/translations/en.ts` | modified — 9 mirrored `ui.layouts.meetingLayout` keys updated from `"طابور الحديث"` / `"Talk queue"` / `"طلب الحديث"` / `"Request to speak"` to `"طلبات المداخلة"` / `"Floor requests"` / `"طلب مداخلة"` / `"Request the floor"` | §1, §6.4, §9 |
+| `lib/tsconfig.tsbuildinfo` | generated by `yarn type-check` — incremental TypeScript cache; not behavioral, excluded from narrative | — |
+
+Full cross-repo inventory (website hook + translations + root docs/invariants/rules/skills): `organization-host-routing.md` §10y.
+
 ## 13) Verification
 
 - `yarn type-check` in `website/` and in `backend/` (the only checks that exist for these paths).
 - Two browsers on one `STARTED` meeting: each side sees the other's tile; camera off shows the avatar tile, not a blank frame.
-- Sound button is off on load; pressing it starts audio and the label reads the on state. A refused autoplay leaves it off.
+- Sound starts enabled on normal entry (after check-in / drawer / start-meeting click) and plays remote audio automatically; on a direct reload without a prior click, a blocked autoplay immediately reverts the switch to muted until one click on Sound (or a verified mic publish while not manually muted) starts audio; any muted state (manual or autoplay-downgraded) stays muted across `AudioStreamAcquired` and iOS `visibilitychange` tab return; a mid-publish network drop clears `pendingEnableRef` without marking camera/mic/screen `"unauthorized"`; `LaneFailed` / idle never show Sound active.
+- Chairperson auto-mic: entering `page === "live"` on a `STARTED` meeting automatically enables the Chairperson's mic once (non-chair and Delegated Manager stay muted); reloading onto `MeetingInitPage` keeps the mic off until the Chairperson opens `"live"`; manually muting the mic and experiencing a brief reconnect keeps it muted, while leaving it open preserves it open across reconnect; denying browser permission leaves `micStatus` `unauthorized` without retrying.
+- Floor-requests copy: drawer tile, page title/subtitle/empty/aria, broadcast hand button (`طلب مداخلة` / `Request the floor`), and tile queued badge aria all reflect `"طلبات المداخلة"` / `"Floor requests"` in `ar` and `en`.
 - Mic on with an OS-muted device: remote shows mic on and hears silence (§10.6) — check the device before the code.
 - Manager mute-all cameras / mics: other peers' publications stop; the sender's own media is untouched; the buttons are absent for non-managers (`!can.muteAllMedia`) and disappear when the meeting ends.
 - Kill the LiveKit connection: stage shows the failure card, not a spinner. Reject the token (leave `STARTED`): same card.
@@ -558,7 +578,7 @@ Full cross-repo inventory (website hook + root docs/rules/skills): `organization
 
 ## 14) Related
 
-- `organization-host-routing.md` §5.3–§5.5, §8, §10m, §10o, §10v–§10x — session, shell, limits, change-set inventories
+- `organization-host-routing.md` §5.3–§5.5, §8, §10m, §10o, §10v–§10y — session, shell, limits, change-set inventories
 - `../backend/contracts/livekit-media-plane.md` — helper, join-token HTTP, participant JWT cache
 - `../backend/contracts/meeting-participant-domain.md` §3.7 — `livekit_*` columns (never on GQL)
 - `../backend/contracts/meeting-realtime-socket.md` — the socket plane the session rides on
