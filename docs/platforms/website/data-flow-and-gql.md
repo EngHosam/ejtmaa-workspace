@@ -26,7 +26,12 @@ Shipped endpoint map (`src/resources/configs/axios/api.ts`):
 | `ACTIONS.LOGOUT` | `/actions/logout` |
 | `ACTIONS.MULTIPART_UPLOAD` | `/actions/multipart_upload` |
 | `CUSTOM.START` | `/custom/start` |
+| `CUSTOM.ORG_START` | `/custom/org/start` |
+| `CUSTOM.ORG_LIVEKIT_TOKEN` | `/custom/org/livekit_token` |
 | `CUSTOM.SELECT` | `/custom/select` |
+| `CUSTOM.CUSTOMER.MEETING_REPORT(id)` | `/custom/customer/meetings/${encodeURIComponent(id)}/report` |
+
+Binary file downloads (such as `CUSTOM.CUSTOMER.MEETING_REPORT`) MUST NOT use `myInstance.getAxios()` because `@typescript/sys-core`'s `ParserMiddleware` spreads `response.data` as `sJson` and crashes on `Blob` payloads; use raw `Axios.get` with `responseType: "blob"` and guard HTTP 200 JSON error blobs from `ErrorsFunnelMiddleware` (see `flow-customer-meetings.md` §6.6 and `.agents/rules/website-binary-blob-download.md`).
 
 ## Actor maps
 

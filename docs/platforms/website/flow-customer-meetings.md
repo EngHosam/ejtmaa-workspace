@@ -225,11 +225,11 @@ Preparation journey for `DRAFT` → `WAITING_TO_START` (not a live session UI).
 
 ### 6.1 Data
 
-Hook `useCustomerMeetingDetails` — mount-private adapter `"customer-meeting-details"` inherit `CUSTOMER_GQL`, query `meeting(id)` **without** `listable` (section.meeting). Selection includes nested participants/agenda/decisions/templates + `canUpdate` / `canDelete` / `canApprove` / `canCancel`.
+Hook `useCustomerMeetingDetails` — mount-private adapter `"customer-meeting-details"` inherit `CUSTOMER_GQL`, query `meeting(id)` **without** `listable` (section.meeting). Selection includes nested participants/agenda/decisions/templates + `canUpdate` / `canDelete` / `canApprove` / `canCancel` / `canExportReport`.
 
 ### 6.2 Chrome
 
-`SectionHeading` back + subject title, wrapped in a `Col` with a `MeetingMetaChips` row beneath it (type · status · notify pills — replaces the former status·type subtitle text; §4.2); Approve / Cancel / Delete via `FormActionButton` when Ability allows; Cancel is gated on `canCancel` and asks through `confirm()` before submitting the `cancel` sub. Approve uses `canApprove.value` only to enable/disable — do **not** render `canApprove.description` under the button. Completeness UX guidance lives in the readiness checklist; **subscription** guidance lives in draft schedule notes only (§6.5) — not under the Approve button and not as a readiness row. Lock and schedule notes both render through **`MeetingNote`** — the single alert-chrome component for this folder (`canvasAccentSoftBackground` + `FiAlertTriangle` + `semanticDims.card.compactPadding`, `role="status"`); `title` is optional and bullets appear only for 2+ items, so a one-line lock banner and a multi-line schedule list share one component (§6.5). `CustomerMeetingTemplateSlots` renders its contact-mode callout through the same component — do not hand-roll a fourth copy of that chrome. Basics body reuses `CustomerMeetingCard` language (accent rail, calendar/clock, chair + quorum) and adds a `FiSend` + `notify_start_at` line in the same single-line icon+text shape as the date and time rows (no stacked label/value card). Section Add/Edit are `smallAction` text actions (member-card pattern), not `FormActionButton`. Roster rows follow `CustomerMemberCard` and are grouped by participant type through **`MeetingParticipantGroup`** (heading + hairline divider) in the order chairperson → viewers → members; the group heading carries the type, so `CustomerMeetingParticipantRow.typeLabel` is optional and the per-row type caption is omitted inside a group; agenda/decision rows are quiet cards with order caption + optional status meta. Roadmap sections after basics use `MeetingDetailsSection` `divided` (`divider` hairline — primary, not `subtleDivider`) so agenda / decision phases / templates read as separate blocks in light mode.
+`SectionHeading` back + subject title, wrapped in a `Col` with a `MeetingMetaChips` row beneath it (type · status · notify pills — replaces the former status·type subtitle text; §4.2); Approve / Cancel / Delete / Download Report via `FormActionButton` when Ability allows; Download Report renders (`tone="primary"`, `type="button"`, translation `downloadReportButton`) strictly when `canExportReport.value === "CAN"` (`COMPLETED` meetings only, via `useCustomerMeetingReport` without coupling `disabled` to `formLoading`); Cancel is gated on `canCancel` and asks through `confirm()` before submitting the `cancel` sub. Approve uses `canApprove.value` only to enable/disable — do **not** render `canApprove.description` under the button. Completeness UX guidance lives in the readiness checklist; **subscription** guidance lives in draft schedule notes only (§6.5) — not under the Approve button and not as a readiness row. Lock and schedule notes both render through **`MeetingNote`** — the single alert-chrome component for this folder (`canvasAccentSoftBackground` + `FiAlertTriangle` + `semanticDims.card.compactPadding`, `role="status"`); `title` is optional and bullets appear only for 2+ items, so a one-line lock banner and a multi-line schedule list share one component (§6.5). `CustomerMeetingTemplateSlots` renders its contact-mode callout through the same component — do not hand-roll a fourth copy of that chrome. Basics body reuses `CustomerMeetingCard` language (accent rail, calendar/clock, chair + quorum) and adds a `FiSend` + `notify_start_at` line in the same single-line icon+text shape as the date and time rows (no stacked label/value card). Section Add/Edit are `smallAction` text actions (member-card pattern), not `FormActionButton`. Roster rows follow `CustomerMemberCard` and are grouped by participant type through **`MeetingParticipantGroup`** (heading + hairline divider) in the order chairperson → viewers → members; the group heading carries the type, so `CustomerMeetingParticipantRow.typeLabel` is optional and the per-row type caption is omitted inside a group; agenda/decision rows are quiet cards with order caption + optional status meta. Roadmap sections after basics use `MeetingDetailsSection` `divided` (`divider` hairline — primary, not `subtleDivider`) so agenda / decision phases / templates read as separate blocks in light mode.
 
 ### 6.3 Sections
 
@@ -302,6 +302,19 @@ Three alignments with the server that must not drift:
 - The cancel confirm says the action cannot be undone and nothing more. It must not promise that attendees lose access, because a draft that never sent invites has no attendees to lose.
 - Draft create/update remains allowed without a subscription; **approve** (§9.1b) and live entry (§9.1c) require an active subscription.
 
+### 6.6 Completed meeting report download
+
+File: `website/src/app/ui/components/customer/hooks/useCustomerMeetingReport.ts` (consumed by `CustomerMeetingDetailsScreen.tsx`). Backend contract: [`../backend/contracts/meeting-report.md`](../backend/contracts/meeting-report.md).
+
+- **Visibility & gating:** `useCustomerMeetingDetails` selects `canExportReport { value }`. `CustomerMeetingDetailsScreen` renders the primary `FormActionButton` (`type="button"`, `tone="primary"`, `label={t("downloadReportButton")}`) in the top action bar strictly when `canExportReport.value === "CAN"` (`COMPLETED` meetings owned by the customer, including after subscription expiry). The button's `disabled`/`loading` state binds strictly to `exportingReport` — never to `formLoading`.
+- **Raw Axios binary transport:** Calls `Axios.get<Blob>(API.CUSTOM.CUSTOMER.MEETING_REPORT(meetingId), { baseURL: URLS(myInstance).BASE_URL, responseType: "blob", timeout: 60000, headers })` directly instead of `myInstance.getAxios()` because `@typescript/sys-core`'s `ParserMiddleware` spreads `response.data` expecting `sJson` and fails on `Blob` payloads.
+- **Headers:** Sends `token` (`auth.getToken(myInstance)`) and `language` (`myInstance.getRouter().locale`) only when non-empty; never attaches `organizationId` (apex customer route).
+- **HTTP 200 JSON error blob guard:** Backend `ErrorsFunnelMiddleware` returns errors as HTTP 200 `application/json`. Before triggering download, the hook checks `content-type` (falling back to `blob.type`): any `application/json` or non-`spreadsheetml` response is parsed safely with `JSON.parse(await blob.text())`:
+  - Renders `messages.main` entries via `toast.showToast`.
+  - Routes `NOT_VALID_CREDENTIAL` and `NOT_AUTH` through `myInstance.useWebCoreErrorsFunnel(...)` with `throwResolved` omitted (`false`) so the `RESOLVED` sentinel does not enter `catch` and fire a false network toast.
+  - Falls back to `t.axios.network_error` toast if no server message is present or on network/non-JSON proxy errors.
+- **Filename & download lifecycle:** Parses `Content-Disposition` `filename*=UTF-8''...` first (with `try/catch` around `decodeURIComponent`), then quoted `filename="..."`, then codepoint-safe `sanitizeFallbackFilename(fallbackSubject)` / `"تقرير-الاجتماع.xlsx"`. Guards SSR (`typeof window === "undefined"`) and double-click via `downloadingRef`, clicks a temporary `<a download>`, and defers `window.URL.revokeObjectURL(url)` by `1000ms` so Safari/Firefox do not abort the download.
+
 ## 7) Shared field + modal contracts (this slice)
 
 Deep contracts live in `flow-form-foundation.md` §3.5–§3.7. Meeting-specific usage:
@@ -325,7 +338,7 @@ Modal scroll bodies: `minH={0}` + `customScroll`. Rule: `.cursor/rules/website-c
 |---|---|
 | `ui.pages.customer.meetings.*` | Directory title, search, status chips, empty, load-more, card chairperson/quorum labels |
 | `ui.pages.customer.meetingForm.*` | Create title, field labels, type options, datetime/chairperson chrome, create button |
-| `ui.pages.customer.meetingDetails.*` | Details roadmap copy (sections, readiness, templates, confirms) |
+| `ui.pages.customer.meetingDetails.*` | Details roadmap copy (sections, readiness, templates, confirms, `downloadReportButton`) |
 | `ui.modals.entityPicker.*` | Confirm/cancel/search/empty/loadMore |
 | `ui.modals.dateTimePicker.*` | Confirm/cancel/datePart/timePart/pickDate/pickTime |
 | `ui.components.mainHeader.back` | Form SectionHeading back |
@@ -715,6 +728,58 @@ Pre-start (`PRE_START`) decisions are now optional for meeting approval: approvi
 | `docs/platforms/website/flow-customer-meetings.md`, `flow-customer-shell.md`, `organization-host-routing.md` | modified | Optional pre-start readiness + live empty-section hide + this inventory |
 | `.agents/rules/decision-meeting-child.md`, `meeting-lifecycle-approve-lock.md`, `meeting-decisions-vote.md` (+ `.cursor/rules/*.mdc` mirrors) | modified | Optional pre-start governance sync |
 | `.agents/skills/website-meeting-decisions-vote/SKILL.md` (+ `.cursor/skills/` mirror) | modified | Optional pre-start skill sync |
+
+### 12.8 Completed meeting Arabic Excel report (this go-doc slice)
+
+Exhaustive inventory for the on-demand 6-sheet Arabic RTL `.xlsx` report for `COMPLETED` meetings. Full backend workbook/accounting/HTTP contract: [`../backend/contracts/meeting-report.md`](../backend/contracts/meeting-report.md). Website download client: §6.6 above.
+
+#### Backend (`backend/` repo)
+
+| Path | Status | Role | Doc |
+|---|---|---|---|
+| `src/app/orm/models/Customer.ts` | modified | Added `"exportReport"` to `Ability.MEETING.sub` and `can("MEETING")` (org-owned + `COMPLETED`, no subscription gate) | `meeting-report.md` §2.1; `meeting-domain.md` §9.1 |
+| `src/resources/trans/ar/messages.ts` | modified | Added Arabic `MEETING_NOT_COMPLETED` denial message | `meeting-report.md` §2.1, §2.4 |
+| `src/resources/trans/en/messages.ts` | modified | Added English `MEETING_NOT_COMPLETED` denial message | `meeting-report.md` §2.1, §2.4 |
+| `src/app/gql/definitions/customer.graphql` | modified | Added `_Meeting.canExportReport: _Ability` | `meeting-report.md` §2.1; `meeting-domain.md` §4 |
+| `src/app/gql/bridges/customer/MeetingBridge.ts` | modified | Added `"canExportReport"` to `MEETING_ABILITY_EXTRAS` and root-one `loadExtra` | `meeting-report.md` §2.1; `meeting-domain.md` §9.1 |
+| `src/app/gql/gql-types/customer.ts` | modified (generated) | Regenerated via `yarn generate-types`; not narrated line-by-line | `meeting-report.md` §7 |
+| `src/app/helpers/XlsxReportHelper.ts` | modified | Preserved `generateXlsxReport`; added multi-sheet RTL `buildStyledXlsxWorkbookBuffer` (Ejtmaa 6-hex RGB palette without `#`, `!merges` stub cells, text `@`, in-memory `Buffer`) | `meeting-report.md` §5.2 |
+| `src/app/helpers/MeetingReportHelper.ts` | added | Pure `buildMeetingReportModel`, 6-sheet `buildMeetingReportWorkbookBuffer`, codepoint-safe `buildMeetingReportFileNames`, `encodeRfc5987Value`, parallel non-Cartesian `generateMeetingReport`, inline IIFE self-check | `meeting-report.md` §3–§6 |
+| `src/app/http/controllers/website/custom/MeetingReportController.ts` | added | Authenticated customer `.xlsx` streaming controller (`currentCustomer`, `validator.isUUID`, `exportReport` Ability, `no-store`, `nosniff`) | `meeting-report.md` §2.2; `client-portal-http-website.md` |
+| `src/app/http/routes/website.ts` | modified | Registered `CustomerCustomRouter` (`/customer`, `Authed(true, ["CUSTOMER"])`) before `GlobalCustomRouter` (`/`) with `GET /meetings/:id/report` | `meeting-report.md` §2.2; `client-portal-http-website.md` |
+| `src/resources/configs/http/express.ts` | modified | Added `exposedHeaders: ["Content-Disposition"]` to CORS config | `meeting-report.md` §2.3; `client-portal-http-website.md` |
+| `.types/controllers.ts` | gitignored (generated) | Local controller map entry for `MeetingReportController` so `yarn type-check` passes before boot; regenerated by `@nodejs/http` | `meeting-report.md` §7 |
+
+#### Website (`website/` repo)
+
+| Path | Status | Role | Doc |
+|---|---|---|---|
+| `src/types/gql/definitions/customer.graphql` | modified (mirror) | Exact mirror of backend `customer.graphql` | `graphql-mirror-and-tooling.md` §2 |
+| `src/types/gql/gql-types/customer.ts` | modified (generated mirror) | Exact mirror of backend `customer.ts`; not narrated line-by-line | `graphql-mirror-and-tooling.md` §2 |
+| `src/resources/configs/axios/api.ts` | modified | Added `API.CUSTOM.CUSTOMER.MEETING_REPORT(id)` (`encodeURIComponent(id)`) | §6.6; `data-flow-and-gql.md` |
+| `src/app/ui/components/customer/hooks/useCustomerMeetingDetails.ts` | modified | Selected `canExportReport { value }` in `MEETING_DETAILS_GQL` | §6.1, §6.6 |
+| `src/app/ui/components/customer/hooks/useCustomerMeetingReport.ts` | added | Raw-Axios binary blob download hook with HTTP 200 JSON error guard, auth funnel integration, RFC 5987 filename parsing, SSR/ref guards, deferred revoke | §6.6; `data-flow-and-gql.md` |
+| `src/app/ui/components/customer/meetings/CustomerMeetingDetailsScreen.tsx` | modified | Added primary `FormActionButton` (`downloadReportButton`) gated strictly on `canExportReport` (decoupled from `formLoading`) | §6.2, §6.6 |
+| `src/resources/translations/ar.ts` | modified | Added `ui.pages.customer.meetingDetails.downloadReportButton` (`تنزيل تقرير الاجتماع`) | §6.6, §8 |
+| `src/resources/translations/en.ts` | modified | Added `ui.pages.customer.meetingDetails.downloadReportButton` (`Download meeting report`) | §6.6, §8 |
+| `lib/tsconfig.tsbuildinfo` | modified (generated) | Incremental `tsc` build cache from `yarn type-check`; excluded from narrative | generated |
+
+#### Root (`docs/` + `.agents/`)
+
+| Path | Status | Role |
+|---|---|---|
+| `docs/platforms/backend/contracts/meeting-report.md` | added | Full backend contract for the 6-sheet Arabic Excel report, Ability, HTTP stream, CORS, non-Cartesian loader, accounting rules, and traceability |
+| `docs/platforms/backend/README.md` | modified | Indexed `meeting-report.md` in backend contracts table |
+| `docs/platforms/backend/contracts/meeting-domain.md` | modified | Added `exportReport` / `canExportReport` / `MEETING_NOT_COMPLETED` / report traceability and link to `meeting-report.md` |
+| `docs/platforms/backend/contracts/client-portal-http-website.md` | modified | Documented `GET /website/custom/customer/meetings/:id/report`, `CustomerCustomRouter` order, and CORS header exposure |
+| `docs/platforms/website/flow-customer-meetings.md` | modified | Added §6.6 report download contract, §6.1/§6.2/§8 updates, and §12.8 exhaustive inventory |
+| `docs/platforms/website/data-flow-and-gql.md` | modified | Synced `api.ts` custom endpoints table + binary blob download transport note |
+| `docs/platforms/website/component-structure.md` | modified | Added `useCustomerMeetingDetails` and `useCustomerMeetingReport` to customer meetings hooks listing |
+| `docs/platforms/website/README.md` | modified | Added traceability summary block for the completed meeting Excel report slice |
+| `.agents/rules/meeting-lifecycle-approve-lock.md` | modified | Added `exportReport` sub (no subscription gate) and forbidden root-many `canExportReport` |
+| `.agents/rules/backend-xlsx-report-conventions.md` | added | Durable backend `xlsx-js-style` OOXML/RTL, non-Cartesian query, streaming security, route order, and RFC 5987 invariants |
+| `.agents/rules/website-binary-blob-download.md` | added | Durable website raw-Axios blob download + HTTP 200 `ErrorsFunnelMiddleware` JSON error guard invariants |
+| `.agents/skills/meeting-xlsx-report/SKILL.md` | added | Repeatable cross-surface workflow for extending or authoring authenticated Arabic RTL `.xlsx` reports |
 
 ## 13) Related
 

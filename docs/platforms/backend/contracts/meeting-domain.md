@@ -12,7 +12,8 @@ Current Ejtmaa meeting surface:
 - customer GraphQL read of meetings for the authenticated customer's organization,
 - optional server-side list filter `_MeetingFilter` on root `meetings` (`search` → `subject` iLike; `status` → `_MeetingStatusValue` equality),
 - website Meeting write path via `MeetingRequester` (`create` | `read` | `update` | `updateTemplates` | `delete` | `approve` | `cancel` + child roster/agenda/decision subs) + `Customer.Ability.MEETING` — see §9,
-- bounded `_Meeting` Ability extras `canUpdate` / `canDelete` / `canApprove` / `canCancel` (detail only),
+- bounded `_Meeting` Ability extras `canUpdate` / `canDelete` / `canApprove` / `canCancel` / `canExportReport` (detail only),
+- on-demand Arabic RTL `.xlsx` report streaming for `COMPLETED` meetings via `MeetingReportHelper` + `MeetingReportController` (no `report_snapshot` column — full contract: [`meeting-report.md`](meeting-report.md)),
 - nested roster via `_Meeting.participants` (see `meeting-participant-domain.md`),
 - nested agenda via `_Meeting.agendaItems` (see `agenda-item-domain.md`),
 - nested decisions via `_Meeting.decisions` (see `decision-domain.md`),
@@ -285,7 +286,7 @@ File: `backend/src/app/orm/models/Customer.ts`
 
 ```ts
 MEETING: {
-    sub: "create" | "read" | "update" | "delete" | "approve"
+    sub: "create" | "read" | "update" | "delete" | "approve" | "cancel" | "exportReport"
     meeting?: ModelRef<MeetingModel>
 }
 ```
@@ -298,11 +299,12 @@ MEETING: {
 | `delete` | org-owned + `DRAFT` + `NOT_STARTED` |
 | `approve` | org-owned + **active subscription** (`Customer.getCurrentSubscription`) + `DRAFT` + `NOT_STARTED` + invite start still ahead (§9.1a) + completeness (§9.1b) |
 | `cancel` | org-owned + status is `DRAFT` or `WAITING_TO_START` (never after the session started) |
+| `exportReport` | org-owned + status is `COMPLETED` (`MEETING_NOT_COMPLETED` otherwise); **no** active-subscription gate so customers retain access to completed meeting archives after subscription expiry |
 
 GQL UI exposure (`visualMode`):
 
 - `_Me.canCreateMeeting` — MeBridge (unchanged)
-- `_Meeting.canUpdate` / `canDelete` / `canApprove` / `canCancel` — `MeetingBridge.loadExtra` (bounded root-one only)
+- `_Meeting.canUpdate` / `canDelete` / `canApprove` / `canCancel` / `canExportReport` — `MeetingBridge.loadExtra` (bounded root-one only)
 
 Helper: `backend/src/app/helpers/meetingNotifyTemplateMode.ts` (`resolveMeetingNotifyTemplateMode`, satisfy + denial keys). Website mirrors the mode resolver under `meetings/meetingNotifyTemplateMode.ts` for callout copy only — enforcement stays in Ability.
 
@@ -409,6 +411,7 @@ Write-path Ability/Joi denials, plus live-entry subscription refuses (§9.1c):
 | Invite start already passed on approve | `MEETING_NOTIFY_TIME_PASSED` |
 | Update/approve/delete not draft | `MEETING_NOT_DRAFT` |
 | Cancel after the session started | `MEETING_ALREADY_STARTED` |
+| Export report before meeting completed | `MEETING_NOT_COMPLETED` |
 | Quorum (voting types only) / agenda / template gaps | dedicated `MEETING_*` message keys |
 | Duplicate participant | `DUPLICATED` |
 | Other-org / missing | `NOT_PERMIT` / `404` |
@@ -420,7 +423,7 @@ Verify: `yarn generate-types`, `yarn type-check` in `backend/`.
 | Path | Role | Section |
 |---|---|---|
 | `backend/src/app/gql/bridges/customer/MeBridge.ts` | `canCreateMeeting` visualMode extra | §9.1 |
-| `backend/src/app/orm/models/Customer.ts` | `Ability.MEETING`; org scope, draft-only editing, cancel window, approve invite-window + completeness + active subscription; roster include `["member"]` for notify-template mode | §9.1–§9.1b |
+| `backend/src/app/orm/models/Customer.ts` | `Ability.MEETING`; org scope, draft-only editing, cancel window, approve invite-window + completeness + active subscription, completed-only `exportReport` (no subscription gate); roster include `["member"]` for notify-template mode | §9.1–§9.1b, `meeting-report.md` |
 | `backend/src/app/socket/middlewares/MeetingAuthenticationIOMiddleware.ts` | Meeting handshake active-subscription gate | §9.1c |
 | `backend/src/app/http/middlewares/OrganizationHostMiddleware.ts` | `org_host` active-subscription gate (LiveKit token) | §9.1c |
 | `backend/src/app/helpers/meetingNotifyTemplateMode.ts` | Contact-mode resolver, template satisfiability, denial keys, executable matrix self-check | §9.1b |
@@ -440,11 +443,16 @@ Verify: `yarn generate-types`, `yarn type-check` in `backend/`.
 | `backend/src/app/orm/models/TalkRecord.ts` | Talk queue (detail contract) | `talk-record-domain.md` |
 | `backend/src/app/orm/models/Organization.ts` | `hasMany Meeting` + mixins | §3.5 |
 | `backend/src/resources/trans/ar/general.ts` / `en/general.ts` | Meeting, decision, notify, and message-template enum labels; `joi.datetime.tooSoon`, `joi.notify_start_at.past` / `.tooLate` | §3.3, §9.1a, §9.1b |
-| `backend/src/resources/trans/ar/messages.ts` / `en/messages.ts` | Ability denial messages for meeting completeness, active subscription (`MEETING_ACTIVE_SUBSCRIPTION_REQUIRED`), notify lock, draft-only edit (`MEETING_NOT_DRAFT`), cancel window (`MEETING_ALREADY_STARTED`), missed invite window (`MEETING_NOTIFY_TIME_PASSED`), voting-quorum copy | §9.1a, §9.1b |
+| `backend/src/resources/trans/ar/messages.ts` / `en/messages.ts` | Ability denial messages for meeting completeness, active subscription (`MEETING_ACTIVE_SUBSCRIPTION_REQUIRED`), notify lock, draft-only edit (`MEETING_NOT_DRAFT`), cancel window (`MEETING_ALREADY_STARTED`), missed invite window (`MEETING_NOTIFY_TIME_PASSED`), completed-only export (`MEETING_NOT_COMPLETED`), voting-quorum copy | §9.1a, §9.1b, `meeting-report.md` |
 | `backend/src/resources/trans/ar/validation.ts` / `eng-hosam/@nodejs/validation/src/trans/ar/validation.ts` | Arabic email validation labels | localization-only |
 | `backend/src/app/gql/definitions/base.graphql` | meeting GQL enum wrappers | §4 |
 | `backend/src/app/gql/definitions/customer.graphql` | `_Meeting` + `_MeetingFilter` + roots + nested relations | §4 |
-| `backend/src/app/gql/bridges/customer/MeetingBridge.ts` | Org-scoped root filters, root-one `canUpdate` / `canDelete` / `canApprove` / `canCancel` extras, `live_state` attr exclusion | §4–§5, §9.1 |
+| `backend/src/app/gql/bridges/customer/MeetingBridge.ts` | Org-scoped root filters, root-one `canUpdate` / `canDelete` / `canApprove` / `canCancel` / `canExportReport` extras, `live_state` attr exclusion | §4–§5, §9.1 |
+| `backend/src/app/helpers/XlsxReportHelper.ts` | Reusable multi-sheet Arabic RTL `buildStyledXlsxWorkbookBuffer` (Ejtmaa palette, text `@` cells, merged-span styling, in-memory Buffer) | §1, `meeting-report.md` |
+| `backend/src/app/helpers/MeetingReportHelper.ts` | On-demand 6-sheet Arabic completed-meeting report builder (`ملخص الاجتماع`, `الحضور والمشاركون`, `جدول الأعمال`, `ملخص القرارات`, `مصفوفة التصويت`, `سجل الأصوات التفصيلي`), parallel non-Cartesian Sequelize loads, `Asia/Riyadh` timestamps, RFC 5987 filename builder + inline IIFE self-check | §1, §9.1, `meeting-report.md` |
+| `backend/src/app/http/controllers/website/custom/MeetingReportController.ts` | Authed customer `.xlsx` report stream (`GET /website/custom/customer/meetings/:id/report`, UUID validation, `exportReport` Ability check, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`) | `meeting-report.md`, `client-portal-http-website.md` |
+| `backend/src/app/http/routes/website.ts` | `CustomerCustomRouter` (`/customer`, `Authed(true, ["CUSTOMER"])`) mounted before `GlobalCustomRouter` (`/`) for `GET /meetings/:id/report` | `meeting-report.md`, `client-portal-http-website.md` |
+| `backend/src/resources/configs/http/express.ts` | CORS `exposedHeaders: ["Content-Disposition"]` for cross-origin report downloads | `meeting-report.md`, `client-portal-http-website.md` |
 | `backend/src/app/gql/bridges/customer/MeetingParticipantBridge.ts` | nested roster bridge | `meeting-participant-domain.md` |
 | `backend/src/app/gql/bridges/customer/AgendaItemBridge.ts` | nested agenda bridge | `agenda-item-domain.md` |
 | `backend/src/app/gql/bridges/customer/DecisionBridge.ts` | nested decision bridge | `decision-domain.md` |
@@ -475,6 +483,7 @@ Verify: `yarn generate-types`, `yarn type-check` in `backend/`.
 - `docs/platforms/backend/contracts/meeting-realtime-socket.md`
 - `docs/platforms/backend/contracts/meeting-live-state.md`
 - `docs/platforms/backend/contracts/meeting-invite-notify.md`
+- `docs/platforms/backend/contracts/meeting-report.md`
 - `docs/platforms/backend/contracts/message-template-domain.md`
 - `docs/platforms/backend/contracts/graphql-and-types.md`
 - `docs/platforms/website/flow-customer-meetings.md`

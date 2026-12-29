@@ -1,4 +1,4 @@
-﻿# Backend Documentation Index
+# Backend Documentation Index
 
 ## Overview
 
@@ -21,7 +21,8 @@
 | [`member-domain.md`](contracts/member-domain.md) | Member ORM + customer GQL reads (`_MemberFilter.search`) |
 | [`message-channel-domain.md`](contracts/message-channel-domain.md) | MessageChannel ORM + customer GQL + helper roots + `testConnection` + website CRUD |
 | [`message-template-domain.md`](contracts/message-template-domain.md) | MessageTemplate ORM + customer GQL + write path (kinds, channel FK, `.strip()`, `meta_template` picker) |
-| [`meeting-domain.md`](contracts/meeting-domain.md) | Meeting ORM + customer GQL reads |
+| [`meeting-domain.md`](contracts/meeting-domain.md) | Meeting ORM + customer GQL reads + write/approve/export abilities |
+| [`meeting-report.md`](contracts/meeting-report.md) | Completed meeting 6-sheet Arabic RTL `.xlsx` report: `exportReport` ability, non-Cartesian loader, HTTP stream, CORS |
 | [`meeting-invite-notify.md`](contracts/meeting-invite-notify.md) | Scheduled invite send: claim, queues, pace, delivery arrays, finalize |
 | [`meeting-participant-domain.md`](contracts/meeting-participant-domain.md) | MeetingParticipant roster ORM + nested GQL |
 | [`agenda-item-domain.md`](contracts/agenda-item-domain.md) | AgendaItem ORM + nested GQL under Meeting; durable `status`; live-map session fields |

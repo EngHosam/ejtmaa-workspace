@@ -30,7 +30,7 @@
 | Customer shell | [`flow-customer-shell.md`](flow-customer-shell.md) | Authed customer layout |
 | Customer home | [`flow-customer-shell.md`](flow-customer-shell.md) §7 | Customer command map |
 | Customer members | [`flow-customer-members.md`](flow-customer-members.md) | Org member directory (search + ResultLane) |
-| Customer meetings | [`flow-customer-meetings.md`](flow-customer-meetings.md) | Org meeting directory + create form + preparation/details workspace |
+| Customer meetings | [`flow-customer-meetings.md`](flow-customer-meetings.md) | Org meeting directory + create form + preparation/details workspace + completed Arabic Excel report download |
 | Customer organization | [`flow-customer-organization.md`](flow-customer-organization.md) | Org settings form (read + upsert) |
 | Customer message channels | [`flow-customer-message-channels.md`](flow-customer-message-channels.md) | Org delivery-channel directory + form |
 | Customer message templates | [`flow-customer-message-templates.md`](flow-customer-message-templates.md) | Org message-template directory + form |
@@ -340,6 +340,18 @@ Current-state reflection of the footer-credit brand spelling correction in the n
 | `docs/platforms/website/shared-ui-and-shell.md` | §5 MicrobandCredit copy + link contract |
 | `docs/platforms/website/landing-page.md` | § Header / Drawer / Footer and § Translation contract |
 | `.cursor/rules/website-semantic-color-token-discipline.mdc` | W57 exemption + wordmark spelling note |
+
+## Change set traceability — completed meeting Arabic Excel report
+
+Full exhaustive path map (backend, website, root docs/rules/skill): [`flow-customer-meetings.md`](flow-customer-meetings.md) §12.8. Backend workbook, accounting, and HTTP contract: [`../backend/contracts/meeting-report.md`](../backend/contracts/meeting-report.md).
+
+| Concern | Documented where |
+|---|---|
+| `exportReport` Ability + `_Meeting.canExportReport` bounded detail extra (no subscription gate) | `../backend/contracts/meeting-report.md` §2.1; `../backend/contracts/meeting-domain.md` §9.1; `.agents/rules/meeting-lifecycle-approve-lock.md` |
+| 6-sheet Arabic RTL `.xlsx` builder (`XlsxReportHelper` + `MeetingReportHelper`, non-Cartesian loader, accounting identity, `Asia/Riyadh`) | `../backend/contracts/meeting-report.md` §3–§6; `.agents/rules/backend-xlsx-report-conventions.md` |
+| `GET /website/custom/customer/meetings/:id/report`, `CustomerCustomRouter` mount order, CORS `exposedHeaders` | `../backend/contracts/meeting-report.md` §2.2–§2.4; `../backend/contracts/client-portal-http-website.md` |
+| `API.CUSTOM.CUSTOMER.MEETING_REPORT`, raw-Axios `useCustomerMeetingReport` (HTTP 200 JSON blob guard, RFC 5987 filename), `CustomerMeetingDetailsScreen` CTA | `flow-customer-meetings.md` §6.2, §6.6, §12.8; `data-flow-and-gql.md`; `.agents/rules/website-binary-blob-download.md` |
+| Repeatable cross-surface workflow | `.agents/skills/meeting-xlsx-report/SKILL.md` |
 
 ## Governance
 

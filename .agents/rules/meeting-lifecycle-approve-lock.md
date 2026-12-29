@@ -10,11 +10,12 @@ Authoritative contract: `docs/platforms/backend/contracts/meeting-domain.md` §9
 
 ## Ability (Customer)
 
-- `MEETING` subs: `create` | `read` | `update` | `delete` | `approve` | `cancel` with optional `meeting` target. The requester's `updateTemplates` sub reuses the `update` Ability — do not add a template Ability sub.
+- `MEETING` subs: `create` | `read` | `update` | `delete` | `approve` | `cancel` | `exportReport` with optional `meeting` target. The requester's `updateTemplates` sub reuses the `update` Ability — do not add a template Ability sub.
 - `update` (and every child write — roster, agenda, decisions): `DRAFT` + `notify_status === NOT_STARTED`. Approval closes editing for good (`MEETING_NOT_DRAFT`); nothing demotes a meeting back to `DRAFT`.
 - `delete`: `DRAFT` + `NOT_STARTED` only.
 - `approve`: **active subscription first** (`Customer.getCurrentSubscription` → else `MEETING_ACTIVE_SUBSCRIPTION_REQUIRED`) + `DRAFT` + `NOT_STARTED` + `notify_start_at >= now` (`MEETING_NOTIFY_TIME_PASSED`) + quorum + ≥1 agenda + template mode rules (`PRE_START` decisions are optional for approval; when present, live voter check-in still requires voting on them). Draft create/update stays allowed without a subscription. Website UX for the subscription hint is draft **schedule notes** only — not a readiness checklist row (`flow-customer-meetings.md` §6.5). Live handshake / LiveKit `org_host` use the same helper under `meeting-domain.md` §9.1c — do not fold those into approve completeness.
 - `cancel`: status `DRAFT` or `WAITING_TO_START` only (`MEETING_ALREADY_STARTED`). This is the only escape hatch for a wrongly approved meeting.
+- `exportReport`: org-owned + status `COMPLETED` only (`MEETING_NOT_COMPLETED`). Do **not** require an active subscription — customers keep download access to past completed meeting reports after subscription expiry.
 - Quorum counts **voting** rows only: `countParticipants({ where: { type: IN (CHAIRPERSON, MEMBER) } })`. `VIEWER` never counts.
 - Meeting stays non-actor. GQL extras on `_Meeting` only (not on unbounded list).
 
@@ -41,6 +42,6 @@ WhatsApp slot types: `ADWHATS` | `ADWHATS_PRO`. Email slot: `EJTMAA_EMAIL` | `CU
 - Counting `VIEWER` rows toward quorum on either side.
 - Re-declaring the schedule windows instead of reading the model statics.
 - Starting notify pipeline inside `approve`.
-- Attaching `canApprove` / `canCancel` to root-many `meetings` list.
+- Attaching `canApprove` / `canCancel` / `canExportReport` to root-many `meetings` list.
 - UI copy that states a schedule rule the Ability/Joi layer does not enforce (or that hides one it does).
 ---
